@@ -584,6 +584,12 @@
       "description": "free members are frozen until taken (`pool up --freeze on|off`)",
       "type": "boolean"
     },
+    "grow_to": {
+      "description": "Maximum number of members a waiting take can grow the pool to (0 disables growth)",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
     "ksm": {
       "$ref": "#/$defs/Ksm"
     },
@@ -646,6 +652,7 @@
     "template",
     "watch_model",
     "freeze_idle",
+    "grow_to",
     "members",
     "free_pairs",
     "free",

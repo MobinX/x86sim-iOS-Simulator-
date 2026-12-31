@@ -466,6 +466,17 @@ does the same).
   time, as rsync checks) are written, with their attributes, what the lease added is removed, and the member then
   gets its paths and identity (UDID, `sim.env`) again; no second copy is made. While that runs the member has no
   `sim.env`: one cut short is `broken` and `pool up` makes it again.
+- **Grow on demand** with `x86sim pool up 1 --no-boot --grow-to 4`. This prepares one phone and lets waiting
+  agents add phones up to four members total. Start with `pool up 0 --grow-to 4` to prepare just the template.
+  The limit is saved per pool. Check `grow_to` in `pool status --json` or MCP `pool_status`.
+  `pool up 0 --grow-to 0` disables growth. Existing members stay in the pool for reuse.
+  - Only the first request in the queue (`pool take --wait S` or MCP `phone_take` with `wait_s`) can add a phone.
+    It uses a free, parked or powered-off member first and waits for resets and boots. An immediate take,
+    a booted-only request and a paired watch request never add a phone.
+  - Growth requires an unpaired simulator pool, a prepared offline template, a filesystem with reflinks,
+    at least 2 GB of free space, a host boot slot and enough memory for another phone above the reserve
+    (at least 3072 MB or the host minimum if higher). When capacity is tight, requests can still
+    take a member another agent releases. The usual release and freeze settings apply.
 - **Growing and repairing**: `pool up N` makes the members that are missing (a half-made folder too: what still runs
   of it is stopped first) and boots those that are off; one whose boot fails is left off with why in its note, the
   next one is booted, and `pool up` exits 1 at the end. `--no-boot` creates missing members without starting them.

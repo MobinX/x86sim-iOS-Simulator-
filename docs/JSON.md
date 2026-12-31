@@ -1688,6 +1688,7 @@ One that waits, as `x86sim limits` shows it
 | `free` | integer | always |  |
 | `free_pairs` | integer | always | members whose phone and paired watch are both free and ready (phone_take paired_watch) |
 | `freeze_idle` | boolean | always | free members are frozen until taken (`pool up --freeze on\|off`) |
+| `grow_to` | integer | always | Maximum number of members a waiting take can grow the pool to (0 disables growth) |
 | `ksm` | Ksm | always |  |
 | `limits` | Status | optional | the host limits and their use (crate::limits::status) |
 | `mem_available_mb` | number | always |  |

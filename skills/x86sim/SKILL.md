@@ -53,7 +53,9 @@ will not need for a while (a build, a long read, waiting on another agent), park
 (`unpark` takes it back). Parked, it stays yours and as it is unless someone waits for room.
 
 A take hands out only a phone whose SpringBoard and input answer; with `--wait` and none free it may boot a member that
-is off (`--booted-only`: never, it waits for a booted one). Release puts the phone back in portrait and the template's
+is off. A pool owner can also allow growth with `x86sim pool up 1 --grow-to 4`. A waiting take can then add an
+unpaired simulator when all members are leased and the host has room, up to four members. Use `--booted-only`
+to wait for a booted device without booting or adding one. Release puts the phone back in portrait and the template's
 appearance. `x86sim pool status` shows members whose folder is no device (`missing`, `broken`); `x86sim pool prune`
 drops them and `x86sim pool up N` makes them again (`--no-boot`: without booting).
 

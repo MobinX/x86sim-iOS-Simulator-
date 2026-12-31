@@ -5,12 +5,13 @@ use x86sim_core::pool;
 
 const USAGE: &str = "usage: x86sim pool <command> [--pool NAME] [--json]
   up N [--model M] [--os 27.2] [--preset lean|minimal|full] [--reserve-mb MB] [--force] [--watch | --watch-model M]
-     [--from SAVED] [--no-boot] [--wait S] [--freeze on|off]
+     [--from SAVED] [--grow-to MAX] [--no-boot] [--wait S] [--freeze on|off]
                     make the pool N phones (clones of <pool>-template) and boot them one at a time while memory allows;
                     at a host limit it stops (--wait S: waits up to S s per phone in the boot queue for room);
                     a member whose boot fails is left off (why: status) and the next one booted (exit 1 at the end);
                     --no-boot leaves new members off. A fresh template still boots once before cloning.
-                    A waiting take can boot a member.
+                    A waiting take can boot a member. --grow-to MAX also lets it add one when all are taken
+                    (unpaired simulators, reflinks and host room required). Saved per pool. 0 disables growth.
                     --from: the template is made from a saved state (x86sim saved), its model and apps;
                     --watch: each with a paired Apple Watch (<pool>-<n>-watch, clones of <pool>-watch-template);
                     --freeze: a free member at its home screen is frozen until a take thaws it (no CPU, memory
@@ -72,6 +73,7 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 watch: if flag(a, "--watch") { Some(String::new()) } else { opt(a, "--watch-model") },
                 from: opt(a, "--from"),
                 no_boot: flag(a, "--no-boot"),
+                grow_to: num(super::args::need(a, "--grow-to")?, "--grow-to")?,
                 wait_s: num(opt(a, "--wait"), "--wait")?.unwrap_or(0),
                 freeze: match opt(a, "--freeze").as_deref() {
                     None => None,
@@ -138,6 +140,9 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 return Ok(());
             }
             println!("pool {} ({}{}): {} members, {} free and ready", s.pool, if s.model.is_empty() { "no model yet" } else { &s.model }, s.template.as_ref().map(|t| format!(", template {t}")).unwrap_or_default(), s.members.len(), s.free);
+            if s.grow_to > 0 {
+                println!("waiting takes can grow this pool to {} members", s.grow_to);
+            }
             for m in &s.members {
                 let lease = match (&m.holder, m.expires_in_ms.map(|e| e / 1000)) {
                     (Some(h), Some(e)) => format!(" held by {h}{} for {e} s more, reset {}", m.holder_pid.map(|p| format!(" (pid {p})")).unwrap_or_default(), m.reset.clone().unwrap_or_default()),

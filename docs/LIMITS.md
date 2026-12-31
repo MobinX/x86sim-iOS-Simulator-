@@ -61,6 +61,9 @@ x86sim pool status
 x86sim pool down --delete
 ```
 
+- **Add devices as agents arrive.** With `x86sim pool up 1 --grow-to 4 --no-boot`, the first waiting agent boots
+  the first phone. When all phones are taken, a waiting agent can add one, up to four in total. This needs
+  [reflinks and room on the host](reference/USAGE.md#device-pool).
 - **Free devices cost no CPU.** They are frozen until someone takes one.
 - **Forgotten devices come back.** A lease ends after its time, or when the program that took it ends.
 - **Resets** remove the apps that were installed. `--reset erase` starts from scratch, `--reset none` leaves everything.

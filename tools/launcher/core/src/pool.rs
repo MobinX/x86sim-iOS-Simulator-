@@ -138,6 +138,8 @@ pub struct State {
     /// a free member at its home screen is frozen (crate::pause) until it is taken (`pool up --freeze on|off`)
     #[serde(default = "yes")]
     pub freeze_idle: bool,
+    #[serde(default)]
+    pub grow_to: usize,
     pub members: BTreeMap<String, Member>,
 }
 
@@ -147,7 +149,7 @@ fn yes() -> bool {
 
 impl Default for State {
     fn default() -> State {
-        State { pool: String::new(), model: String::new(), cost_mb: 0.0, watch_model: String::new(), from: String::new(), freeze_idle: true, members: BTreeMap::new() }
+        State { pool: String::new(), model: String::new(), cost_mb: 0.0, watch_model: String::new(), from: String::new(), freeze_idle: true, grow_to: 0, members: BTreeMap::new() }
     }
 }
 
@@ -1124,6 +1126,7 @@ pub struct UpOpts {
     pub wait_s: u64,
     /// freeze free members while nobody holds them (State::freeze_idle); None: as the pool is (on for a new one)
     pub freeze: Option<bool>,
+    pub grow_to: Option<usize>,
 }
 
 /// The pool's template made from a saved state (core saved.rs restore), when it has none yet; the pool takes
@@ -1159,6 +1162,10 @@ fn template_from_saved(pool: &str, from: &str, log: &mut dyn FnMut(&str)) -> Res
 /// members booted and running, and those that failed.
 pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result<Up> {
     check_name(pool)?;
+    if let Some(max) = o.grow_to.filter(|n| *n > 0) {
+        anyhow::ensure!(max >= n, "--grow-to {max} is less than the requested pool size {n}");
+        anyhow::ensure!(o.watch.is_none(), "--grow-to needs a pool without paired watches");
+    }
     if let Some(f) = o.from.as_deref().filter(|f| !f.is_empty()) {
         template_from_saved(pool, f, log)?;
     }
@@ -1167,6 +1174,10 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
             st.model = if o.model.is_empty() { "iPhone 17 Pro".into() } else { o.model.clone() };
         } else if !o.model.is_empty() && o.model != st.model {
             bail!("pool {pool} is of {} devices (down --delete to change the model)", st.model);
+        }
+        if o.grow_to.is_some_and(|max| max > 0) {
+            anyhow::ensure!(st.watch_model.is_empty() && st.members.values().all(|m| m.watch.is_none()), "--grow-to needs a pool without paired watches");
+            anyhow::ensure!(crate::retail::firmware(&st.model).is_none(), "--grow-to needs a simulator template");
         }
         if let Some(w) = &o.watch {
             if st.watch_model.is_empty() || (w != "auto" && !w.is_empty() && *w != st.watch_model && instance::find(&format!("device-a64-{}", watch_template_name(pool))).is_none()) {
@@ -1241,6 +1252,12 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
             }
             ensure_watch(pool, &id, log)?;
         }
+    }
+    if let Some(max) = o.grow_to {
+        with_state(pool, |st| {
+            st.grow_to = max;
+            Ok(())
+        })?;
     }
     // boot those that are off, one at a time, within memory
     {
@@ -1454,6 +1471,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
         let mut setup: Option<String> = None;
         let mut cancelled = false;
         let mut handed = false;
+        let mut grow = None;
         let mut resetting = vec![];
         // (one that is off: it is its taker's in the queue only once it is up, so its boot waits for a device slot as
         // any other does)
@@ -1464,7 +1482,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
             reap(st);
             recycle_hung(st, &lv);
             recycle_ended(st, &lv);
-            if !st.members.keys().any(|id| lv.contains_key(id)) {
+            if !st.members.keys().any(|id| lv.contains_key(id)) && !(st.members.is_empty() && can_grow(st, o)) {
                 empty = true;
                 return Ok(None);
             }
@@ -1519,7 +1537,12 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
                             boots = true;
                             (id, true)
                         }
-                        None => return Ok(None),
+                        None => {
+                            if can_grow(st, o) && st.members.keys().all(|id| ready(lv.get(id))) {
+                                grow = Some(st.cost_mb.max(default_cost(st)));
+                            }
+                            return Ok(None);
+                        }
                     }
                 }
                 None => return Ok(None),
@@ -1636,15 +1659,62 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
             bail!("{}", none_free(pool, &status(pool)?, o.wait_s, t0.elapsed().as_secs(), o.booted_only));
         }
         crate::cancel::check()?;
+        if let Some(cost) = grow {
+            if grow_one(pool, o, cost)? {
+                continue;
+            }
+        }
         // a reset often finishes just after the check: woken by the workers' end (never while holding a pool or queue
         // lock), else at the next queue heartbeat
         crate::boot::proc::wait_any(&resetting, Duration::from_secs_f64((until - t0.elapsed().as_secs_f64()).clamp(0.0, 2.0)));
     }
 }
 
-/// Why a take got no device: the members' states, who holds the leased ones, and what would give one. A pool never
-/// grows by itself (docs/LIMITS.md "Holders and the queue"): with room on the host, the taker is told how to grow it
-/// or to start a device of its own, rather than only that it waited.
+fn can_grow(st: &State, o: &TakeOpts) -> bool {
+    st.members.len() < st.grow_to
+        && o.wait_s > 0
+        && !o.booted_only
+        && !o.paired_watch
+        && st.watch_model.is_empty()
+        && st.members.values().all(|m| m.state == "leased" && m.watch.is_none() && m.lease.as_ref().is_some_and(|l| l.held))
+}
+
+fn growth_room(limits: &crate::limits::Status, cost: f64, free_gb: f64) -> bool {
+    let reserve = DEFAULT_RESERVE_MB.max(limits.limits.min_free_mb as f64);
+    limits.can_boot && limits.usage.starting.is_empty() && limits.usage.mem_available_mb as f64 >= reserve + cost && free_gb >= 2.0
+}
+
+fn grow_one(pool: &str, o: &TakeOpts, cost: f64) -> Result<bool> {
+    if !growth_room(&crate::limits::status_now()?, cost, crate::host::disk(&dir()).free_gb) || !reflink_supported() {
+        return Ok(false);
+    }
+    let Some(tpl) = instance::by_id(&format!("device-a64-{}", template_name(pool))) else { return Ok(false) };
+    if tpl.retail.is_some() || !instance::home_marker(&tpl.dir).is_file() {
+        return Ok(false);
+    }
+    let Ok(_template) = crate::devlife::Lifecycle::take(&tpl.dir, "grow pool") else { return Ok(false) };
+    if crate::devlife::data_procs(&tpl.dir) != 0 {
+        return Ok(false);
+    }
+    let name = with_state(pool, |st| {
+        if !can_grow(st, o) {
+            return Ok(None);
+        }
+        Ok((1..=st.grow_to).map(|i| format!("{pool}-{i}")).find(|n| !st.members.contains_key(&format!("device-a64-{n}"))))
+    })?;
+    let Some(name) = name else { return Ok(false) };
+    if member_dir(&name).symlink_metadata().is_ok() {
+        return Ok(false);
+    }
+    crate::cancel::check()?;
+    clone_phone(&tpl, &name)?;
+    with_state(pool, |st| {
+        let id = format!("device-a64-{name}");
+        st.members.entry(id.clone()).or_insert_with(|| Member { id, state: "free".into(), ..Default::default() });
+        Ok(true)
+    })
+}
+
 fn none_free(pool: &str, s: &PoolStatus, wait_s: u64, waited_s: u64, booted_only: bool) -> String {
     let off = s.members.iter().filter(|m| !m.ready && m.state == "free").count();
     let leased: Vec<&MemberStatus> = s.members.iter().filter(|m| m.state == "leased").collect();
@@ -1666,7 +1736,9 @@ fn none_free(pool: &str, s: &PoolStatus, wait_s: u64, waited_s: u64, booted_only
             .collect();
         msg += &format!("; held: {}", held.join(", "));
     }
-    if s.members.is_empty() {
+    if s.grow_to > 0 {
+        msg += &format!(". On-demand growth limit: {} members (x86sim pool status --pool {pool})", s.grow_to);
+    } else if s.members.is_empty() {
         msg += &format!(": x86sim pool up N --pool {pool}");
     } else if off > 0 && wait_s == 0 && !booted_only {
         msg += ": a take that waits (wait_s / --wait) has one booted";
@@ -2105,6 +2177,8 @@ pub struct PoolStatus {
     pub watch_model: String,
     /// free members are frozen until taken (`pool up --freeze on|off`)
     pub freeze_idle: bool,
+    #[schemars(description = "Maximum number of members a waiting take can grow the pool to (0 disables growth)")]
+    pub grow_to: usize,
     pub members: Vec<MemberStatus>,
     /// members whose phone and paired watch are both free and ready (phone_take paired_watch)
     pub free_pairs: usize,
@@ -2220,6 +2294,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
         template: instance::find(&format!("device-a64-{}", template_name(pool))).map(|t| t.name),
         watch_model: st.watch_model.clone(),
         freeze_idle: st.freeze_idle,
+        grow_to: st.grow_to,
         free: members.iter().filter(|m| m.state == "free" && m.ready).count(),
         free_pairs: members.iter().filter(|m| m.state == "free" && m.ready && m.watch.as_ref().is_some_and(|w| w.ready)).count(),
         members,
@@ -2501,6 +2576,50 @@ mod tests {
         assert_eq!(ino, std::fs::metadata(&p).unwrap().ino(), "the waiter holds the file at the path, not the removed one");
         drop(waiter.join().unwrap());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn only_a_waiting_take_can_extend_a_saturated_pool() {
+        let mut st: State = serde_json::from_str(r#"{"pool":"small","model":"iPhone 17 Pro","cost_mb":0,"members":{}}"#).unwrap();
+        let o = TakeOpts { wait_s: 30, ..Default::default() };
+        assert!(!can_grow(&st, &o));
+        st.grow_to = 2;
+        assert!(can_grow(&st, &o));
+        st.members.insert("one".into(), Member { state: "leased".into(), lease: Some(Lease { held: true, ..Default::default() }), ..Default::default() });
+        assert!(can_grow(&st, &o));
+        assert!(!can_grow(&st, &TakeOpts::default()));
+        assert!(!can_grow(&st, &TakeOpts { booted_only: true, ..o.clone() }));
+        assert!(!can_grow(&st, &TakeOpts { paired_watch: true, ..o.clone() }));
+        st.grow_to = 1;
+        assert!(!can_grow(&st, &o));
+        st.grow_to = 2;
+        st.members.get_mut("one").unwrap().watch = Some("watch".into());
+        assert!(!can_grow(&st, &o));
+        st.members.get_mut("one").unwrap().watch = None;
+        for state in ["resetting", "free", "broken"] {
+            st.members.get_mut("one").unwrap().state = state.into();
+            assert!(!can_grow(&st, &o));
+        }
+        st.members.get_mut("one").unwrap().state = "leased".into();
+        st.members.get_mut("one").unwrap().lease.as_mut().unwrap().held = false;
+        assert!(!can_grow(&st, &o));
+    }
+
+    #[test]
+    fn growth_requires_a_boot_slot_and_space_for_another_phone() {
+        let mut s = crate::limits::Status { can_boot: true, ..Default::default() };
+        s.usage.mem_available_mb = 5000;
+        assert!(growth_room(&s, 1500.0, 3.0));
+        assert!(!growth_room(&s, 2000.0, 3.0));
+        assert!(!growth_room(&s, 1500.0, 1.0));
+        s.limits.min_free_mb = 4000;
+        assert!(!growth_room(&s, 1500.0, 3.0));
+        s.usage.mem_available_mb = 6000;
+        s.usage.starting.push("starting".into());
+        assert!(!growth_room(&s, 1500.0, 3.0));
+        s.usage.starting.clear();
+        s.can_boot = false;
+        assert!(!growth_room(&s, 1500.0, 3.0));
     }
 
     #[test]
