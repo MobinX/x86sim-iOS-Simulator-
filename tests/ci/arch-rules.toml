@@ -120,6 +120,7 @@ allow = [
   # scripts: sha256sum against a pinned hash
   "build/dsc-builder.sh",
   "build/retail.sh",
+  "build/web.sh",                                  # Tailwind
   "build/webinspector.sh",
   "build/release/appimage.sh",
   "build/release/deps-ubuntu.sh",                  # apt.llvm.org's key; the other one times a mirror and keeps nothing

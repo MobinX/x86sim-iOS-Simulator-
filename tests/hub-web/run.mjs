@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// x86sim serve as a browser meets it, against a private one with its own X86SIM_ROOT (one stopped fake device that left a
-// frame behind): the server's access rules hold (owner-only hub API, the Apple Account and Darling install for this
-// machine's browser only, the CSP, gzip), and the app starts under that CSP in a real browser, draws, moves between pages
-// and shows the device's picture. What the pages do is tested without a browser: cargo test in tools/launcher/app. It
+// The hub's page in a real browser (headless Chrome over the DevTools protocol; Node's own WebSocket, no packages),
+// against a private x86sim serve with its own X86SIM_ROOT (one stopped fake device with log files, a pool made on the
+// way): every page renders, the hub has no keys of its own, settings persist, the add-device dialog opens, Pools sits
+// at the top of Devices, every tooltip stays inside the window and off the device screen at several window sizes (and
+// every tool's shows in a device's own window, fitted narrow), the log panel keeps one line per entry (full on hover), selects, picks, copies and follows, and the server's access rules
+// hold (owner-only hub API, the Apple Account and Darling install for this machine's browser only, the CSP, gzip). It
 // never touches a real device.
 //
 //   node tests/hub-web/run.mjs [--shots DIR]
-// X86SIM_BIN: the x86sim program (default: tools/launcher/target/release, then $CARGO_TARGET_DIR/release), built after
-// build/web.sh; X86SIM_BROWSER: a Chromium-family browser with WebGL 2 (X86SIM_BROWSER_ARGS: more arguments for it);
-// X86SIM_TEST_TMP: where the private dirs go (default: the system's temp dir).
+// X86SIM_BIN: the x86sim program (default: tools/launcher/target/release, then $CARGO_TARGET_DIR/release);
+// X86SIM_BROWSER: Chrome / Chromium; X86SIM_TEST_TMP: where the private dirs go (default: the system's temp dir).
+import { spawn } from "node:child_process";
 import { mkdtempSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { spawn } from "node:child_process";
 import { openPage } from "./browser.mjs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -29,9 +30,12 @@ for (const d of ["root/var", "root/runtimes", "rt", "cfg", "state", "scratch", "
 symlinkSync(join(X, "cli"), join(T, "root/cli"));
 // a stopped fake device with a log of its own (instance.rs: var/device-a64-*/sim.env; logs: data/var/log/*.log)
 const DEV = join(T, "root/var/device-a64-logtest");
+const LOG = join(DEV, "data/var/log/com.example.demo.log");
 mkdirSync(join(DEV, "data/var/log"), { recursive: true });
+writeFileSync(join(DEV, "sim.env"), "SIMULATOR_UDID=00000000-0000-0000-0000-00000000AA01\n");
 writeFileSync(join(DEV, "name"), "logtest\n");
-// …that left a frame ring behind (a phone that stopped, crashed or rebooted keeps its last frame there). Named in sim.env
+// …that left a frame ring behind (a phone that stopped, crashed or rebooted keeps its last frame there): its screen
+// still says Off (ring.rs: "SFBR" header, one slot record at 64, the pixels after the 4 KiB header). Named in sim.env
 // as a boot does (rundir.rs ring_from_env): the default ring dir is the real /run/user/<uid>, the private one too long.
 {
   const [fw, fh] = [390, 844], stride = fw * 4, ring = Buffer.alloc(4096 + stride * fh, 0xff);
@@ -45,6 +49,9 @@ writeFileSync(join(DEV, "name"), "logtest\n");
   writeFileSync(path, ring);
   writeFileSync(join(DEV, "sim.env"), `SIMULATOR_UDID=00000000-0000-0000-0000-00000000AA01\nSIMULATOR_MODEL_IDENTIFIER=iPhone18,1\nSIMFB_RING=/Volumes/SystemRoot${path}\n`);
 }
+const LONG = "a long line " + "lorem ipsum dolor sit amet ".repeat(12) + "END";
+const logLines = (from, n) => Array.from({ length: n }, (_, i) => `2026-12-01 10:00:${String((from + i) % 60).padStart(2, "0")}.000 demo[1]: line ${from + i}`).join("\n") + "\n";
+writeFileSync(LOG, logLines(0, 30) + `2026-12-01 10:01:00.000 demo[1]: ${LONG}\n2026-12-01 10:01:01.000 demo[1]: an error happened\n2026-12-01 10:01:02.000 demo[1]: a warning here\n`);
 const port = 7450 + Math.floor(Math.random() * 40);
 const procs = [];
 let failed = 0, passed = 0;
@@ -52,7 +59,7 @@ const ok = (c, what) => { if (c) { passed++; console.log("  ok   " + what); } el
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function cleanup() { for (const p of procs) try { process.kill(p.pid, "SIGTERM"); } catch {} }
 process.on("exit", () => { cleanup(); try { rmSync(T, { recursive: true, force: true }); } catch {} });
-const deadline = setTimeout(() => { console.error("hub-web: timed out"); cleanup(); process.exit(3); }, 60000);
+const deadline = setTimeout(() => { console.error("hub-web: timed out"); cleanup(); process.exit(3); }, 420000);
 
 const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1", X86SIM_LIMITS_DIR: join(T, "limits") };
 const srv = spawn(x86sim, ["serve", "run", "--listen", `127.0.0.1:${port}`], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -66,11 +73,9 @@ const page = await fetch(base + "/");
 const csp = page.headers.get("content-security-policy") || "";
 ok(csp.includes("script-src 'self' 'wasm-unsafe-eval'") && !csp.includes("unsafe-inline") && !/'unsafe-eval'/.test(csp), "CSP: own scripts and WebAssembly only, no inline code, no eval");
 ok(csp.includes("frame-ancestors 'none'"), "CSP: no framing");
-const wasm = await fetch(base + "/app_bg.wasm", { headers: { "Accept-Encoding": "gzip" } });
+const wasm = await fetch(base + "/hub_bg.wasm", { headers: { "Accept-Encoding": "gzip" } });
 ok(wasm.ok && (wasm.headers.get("content-type") || "").startsWith("application/wasm"), "the page's WebAssembly is served as application/wasm");
 ok(wasm.headers.get("content-encoding") === "gzip", "…gzip-compressed when the browser takes it");
-const whole = await fetch(base + "/app_bg.wasm", { headers: { "Accept-Encoding": "identity" } });
-ok(!whole.headers.get("content-encoding") && Buffer.from(await whole.arrayBuffer()).subarray(0, 4).toString("latin1") === "\0asm", "…and whole when it does not");
 ok((await fetch(base + "/api/hub/state", { headers: h })).ok, "the local browser is the owner: hub state");
 // a request through a proxy (as a tunnel's arrive) is not the local browser: no token, no entry
 ok((await fetch(base + "/api/hub/state", { headers: { ...h, "X-Forwarded-For": "1.2.3.4" } })).status === 401, "a forwarded request without a token is refused");
@@ -91,44 +96,452 @@ ok(set.ok && (await set.json()).hub.card_w === 300, "hub settings: saved, unknow
 ok((await fetch(base + "/api/phones/nope/install?name=a.ipa", { method: "POST", headers: { ...h, Authorization: "Bearer " + st.view_token }, body: "x".repeat(300 * 1024) })).status === 403, "a big upload from a view link is refused before it is read");
 
 console.log("browser");
-const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(T, "chrome")}`, "--no-first-run", "--no-default-browser-check", "--window-size=1280,860", ...(process.env.X86SIM_BROWSER_ARGS || "--enable-unsafe-swiftshader").split(" "), "about:blank"];
-procs.push(spawn(browser, args, { stdio: "ignore" }));
+const chrome = spawn(browser, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(T, "chrome")}`, "--no-first-run", "--no-default-browser-check", "--window-size=1280,860", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+procs.push(chrome);
 const ws = await openPage(join(T, "chrome"));
-if (!ws) { console.error("hub-web: the browser did not start"); process.exit(3); }
+if (!ws) { console.error("hub-web: Chrome did not start"); process.exit(3); }
 let id = 0;
-const waiting = new Map(), errors = [];
+const waiting = new Map(), consoleErrors = [];
 ws.onmessage = (m) => {
   const j = JSON.parse(m.data);
   if (j.id && waiting.has(j.id)) { waiting.get(j.id)(j); waiting.delete(j.id); }
-  if (j.method === "Runtime.exceptionThrown") errors.push(j.params.exceptionDetails.exception?.description || j.params.exceptionDetails.text);
-  if (j.method === "Runtime.consoleAPICalled" && j.params.type === "error") errors.push(j.params.args.map((a) => a.value ?? a.description).join(" "));
-  if (j.method === "Log.entryAdded" && j.params.entry.level === "error" && !/favicon/.test(j.params.entry.text)) errors.push(j.params.entry.text + " " + (j.params.entry.url || "").replace(base, ""));
+  if (j.method === "Runtime.exceptionThrown") consoleErrors.push(j.params.exceptionDetails.exception?.description || j.params.exceptionDetails.text);
+  if (j.method === "Runtime.consoleAPICalled" && j.params.type === "error") consoleErrors.push(j.params.args.map((a) => a.value ?? a.description).join(" "));
+  if (j.method === "Log.entryAdded" && j.params.entry.level === "error" && !/favicon/.test(j.params.entry.text)) consoleErrors.push(j.params.entry.text + (j.params.entry.url ? " " + j.params.entry.url.replace(base, "") : ""));
 };
 const cdp = (method, params = {}) => new Promise((r) => { const n = ++id; waiting.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
 const ev = async (expr) => (await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
-const waitFor = async (expr, ms = 10000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev(expr)) return true; await sleep(100); } return false; };
-// (a picture of the page, and how much is on it: a blank page compresses to next to nothing)
-const shot = async (name) => { const b = Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).result.data, "base64"); if (shots) { mkdirSync(shots, { recursive: true }); writeFileSync(join(shots, name + ".png"), b); } return b.length; };
-const click = async (x, y) => { for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) { await cdp("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 }); await sleep(40); } };
-const size = (width, height) => cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-for (const d of ["Runtime", "Log", "Page"]) await cdp(d + ".enable");
-await size(1280, 860);
-await cdp("Page.navigate", { url: base + "/?nodesync#/" });
-ok(await waitFor("!!document.querySelector('canvas')"), "the app starts under the page's CSP");
-await sleep(2500);
-ok((await shot("devices")) > 15000, "…and draws");
-// the sidebar's foot: Share, Setup, Settings above what runs
-await click(70, 808);
-ok(await waitFor("location.hash === '#/settings'"), "a click in the sidebar opens a page, which has its address");
-await sleep(1200); await shot("settings");
-await ev("history.back()");
-ok(await waitFor("location.hash === '' || location.hash === '#/'"), "Back goes back");
-await ev("location.hash = '#/phone/device-a64-logtest'");
-ok(await waitFor("window.__x86simVideo?.n > 0"), "a device's address opens it: the frame it left is shown");
-await sleep(800); await shot("device");
-await size(390, 760); await sleep(1200);
-ok((await shot("device-390")) > 5000, "a phone's window draws it too");
-ok(errors.length === 0, "no errors in the console" + (errors.length ? ": " + errors.slice(0, 3).join(" | ") : ""));
+const waitFor = async (expr, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev(expr)) return true; await sleep(100); } return false; };
+const text = () => ev("document.body.innerText");
+const key = async (k, code) => { for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: k, code: code || k, text: type === "keyDown" && k.length === 1 ? k : undefined }); };
+const shot = async (name) => { if (!shots) return; mkdirSync(shots, { recursive: true }); const r = await cdp("Page.captureScreenshot", { format: "png" }); writeFileSync(join(shots, name + ".png"), Buffer.from(r.result.data, "base64")); };
+await cdp("Runtime.enable"); await cdp("Log.enable"); await cdp("Page.enable");
+await cdp("Browser.grantPermissions", { origin: base, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
+const vp = (w, h) => cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+const mouse = async (type, x, y, o = {}) => cdp("Input.dispatchMouseEvent", { type, x, y, button: o.button || "none", buttons: o.buttons || 0, clickCount: o.clickCount || 0, modifiers: o.modifiers || 0 });
+const click = async (x, y, o = {}) => { await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y, { button: o.button || "left", buttons: o.button === "right" ? 2 : 1, clickCount: 1, modifiers: o.modifiers }); await mouse("mouseReleased", x, y, { button: o.button || "left", clickCount: 1, modifiers: o.modifiers }); };
+const rectOf = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+await vp(1280, 860);
+await cdp("Page.navigate", { url: base + "/" });
+ok(await waitFor("document.body.innerText.includes('logtest')"), "Devices: renders (the fake device)");
+ok(await waitFor("document.body.innerText.includes('Add device')"), "Devices: Add device for the owner");
+ok(await waitFor("!!document.querySelector('a.badge[href$=\"#/settings\"]') && /\\d( of \\d+)? running · [\\d.]+ GB free · load/.test(document.querySelector('a.badge[href=\"/#/settings\"], a.badge[href$=\"#/settings\"]').innerText)"), "Devices: the limits badge (running · free memory · load)");
+ok(!(await ev("!!document.querySelector('[data-pool-group]:not([data-pool-group=Offline]):not([data-pool-group=Standalone])')")), "Devices: no pool, no pool group");
+ok(await ev("!document.querySelector('[data-devgrid]') && !document.querySelector('canvas, img[src*=thumb]')"), "Devices: no cards, no screen pictures");
+ok(await ev("(() => { const g = document.querySelector('[data-pool-group=\"Offline\"]'); return !!g && !!g.querySelector('[data-device=\"device-a64-logtest\"]') && g.innerText.includes('logtest'); })()"), "Devices: a device that is off is a row of the Offline group");
+ok(await ev("[...document.querySelectorAll('[aria-label=\"Device type\"] [role=radio]')].some(b => b.querySelector('[aria-hidden]')?.textContent === '1' && b.textContent.startsWith('All'))"), "…the type tabs count it (a count beside the name)");
+ok(await ev("(() => { const f = document.querySelector('input[aria-label=\"Search devices\"]'), g = document.querySelector('[data-groups]'); return !!(f.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING); })()"), "…search, types and sort above the groups");
+// running-only filter: hides offline devices and shows the empty state; toggling again brings them back
+await ev("document.querySelector('[data-filter-running]').click()");
+ok(await waitFor("document.querySelector('[data-filter-running]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('[data-device=\"device-a64-logtest\"]') && !!document.querySelector('[data-empty]')"), "Devices: Running filter hides offline devices");
+await ev("document.querySelector('[data-filter-running]').click()");
+ok(await waitFor("document.querySelector('[data-filter-running]')?.getAttribute('aria-pressed') === 'false' && !!document.querySelector('[data-device=\"device-a64-logtest\"]')"), "…toggling Running off restores them");
+// list / table view toggle: compact table with semantic headers and device row
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'Table').click()");
+ok(await waitFor("(() => { const t = document.querySelector('table[data-device-table]'); return !!t && t.querySelectorAll('thead th').length >= 6 && !!t.querySelector('tbody tr[data-device=\"device-a64-logtest\"]'); })()"), "Devices: Table view shows a semantic table with the device row");
+await shot("devices-table");
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'List').click()");
+ok(await waitFor("!!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]')"), "…switching back to List restores grouped rows");
+// the row's menu: everything the card's menu had, and erase
+await ev("document.querySelector('[data-device=\"device-a64-logtest\"] button[aria-haspopup=menu]').click()");
+ok(await waitFor("(() => { const m = [...document.querySelectorAll('.menu')].find(m => m.matches(':popover-open')); return m && ['Open', 'Open in own window', 'Rename…', 'Clone…', 'Erase…', 'Remove…'].every(t => [...m.querySelectorAll('button')].some(b => b.innerText.trim() === t)); })()"), "Offline row menu: open, own window, rename, clone, erase, remove");
+await ev("[...[...document.querySelectorAll('.menu')].find(m => m.matches(':popover-open')).querySelectorAll('button')].find(b => b.innerText.trim() === 'Rename…').click()");
+ok(await waitFor("[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Rename'))"), "…Rename opens its dialog");
+await key("Escape", "Escape");
+await waitFor("!document.querySelector('dialog[open]')");
+await shot("devices");
+
+// ---- no keys of the hub's own: digits, ?, n do nothing; the pages are links
+for (const [k, code] of [["2", "Digit2"], ["?", "Slash"], ["n", "KeyN"], ["j", "KeyJ"], ["Enter", "Enter"]]) await key(k, code);
+await sleep(400);
+ok((await ev("location.hash")) === "" && !(await ev("!!document.querySelector('dialog[open]')")), "keys 2, ?, n, j, Enter: nothing happens (no page change, no dialog)");
+ok(!(await ev("[...document.querySelectorAll('.kbd')].length")), "no key hints in the sidebar or anywhere");
+for (const [word, title] of [["Versions", "No version yet"], ["Pre-translate", "No version yet"], ["Settings", "Apple Account"], ["Setup", "This computer"], ["Develop", "Develop"], ["Devices", "logtest"]]) {
+  await ev(`[...document.querySelectorAll('aside nav a')].find(a => a.innerText.trim().startsWith(${JSON.stringify(word)})).click()`);
+  ok(await waitFor(`document.querySelector('main') && document.querySelector('main').innerText.includes(${JSON.stringify(title)})`), `sidebar link: ${word}`);
+  await shot(word.toLowerCase().replace(/[^a-z]/g, ""));
+}
+await ev("[...document.querySelectorAll('button')].find(b => b.innerText.includes('Add device')).click()");
+ok(await waitFor("[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Add a device') && d.innerText.includes('Model'))"), "Add device: the add-device dialog");
+await shot("add-device");
+// the model picker: a search, the family filter, one radio per model
+const radios = "[...document.querySelectorAll('dialog[open] input[type=radio][name=add-model]')]";
+ok(await waitFor(`${radios}.length > 20`), "Add device: the models, one radio each");
+const typeSearch = async (v) => ev(`(() => { const i = document.querySelector('dialog[open] input[type=search]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+await typeSearch("pro max");
+ok(await waitFor(`${radios}.length > 0 && ${radios}.every(r => /pro max/i.test(r.value))`), "…the search keeps the matching models (pro max)");
+await typeSearch("");
+await ev("[...document.querySelectorAll('dialog[open] [role=radio], dialog[open] button')].find(b => b.textContent.trim() === 'Watch').click()");
+ok(await waitFor(`${radios}.length > 0 && ${radios}.every(r => /^Apple Watch/.test(r.value))`), "…the family filter (Watch)");
+await typeSearch("no such model");
+ok(await waitFor("document.querySelector('dialog[open]').innerText.includes('No model matches')"), "…and says when nothing matches");
+await key("Escape", "Escape");
+ok(await waitFor("!document.querySelector('dialog[open]')"), "Esc closes the dialog");
+
+// ---- Pools: a pool made now shows at the top, under its own name
+mkdirSync(join(T, "root/var/pool"), { recursive: true });
+writeFileSync(join(T, "root/var/pool/testpool.json"), JSON.stringify({ pool: "testpool", model: "iPhone 17 Pro", cost_mb: 2000, members: {} }));
+ok(await waitFor("!!document.querySelector('[data-groups] [data-pool-group=\"testpool\"]')", 15000), "Pools: a pool shows as a group");
+ok(await ev("(() => { const g = document.querySelector('[data-pool-group=\"testpool\"] h2'); return g && g.innerText.trim() === 'testpool'; })()"), "…titled by its name alone");
+ok(await ev("(() => { const gs = [...document.querySelectorAll('[data-groups] [data-pool-group]')].map(g => g.getAttribute('data-pool-group')); return gs.indexOf('testpool') >= 0 && gs.indexOf('testpool') < gs.indexOf('Offline') && !document.body.innerText.includes('Pool testpool'); })()"), "…before Standalone and Offline");
+ok(await ev("(() => { const g = document.querySelector('[data-pool-group=\"testpool\"]'); return g.innerText.includes('iPhone 17 Pro') && !/devices ·|free ·/.test(g.innerText) && [...g.querySelectorAll('button')].some(b => b.innerText.includes('Add')); })()"), "…with its model (an empty pool: no free / each facts, its count beside its title), and Add");
+await shot("devices-pools");
+// the filters act on every group: a search that matches nothing hides them all (an empty pool too) and says so
+const search = async (t) => ev(`(() => { const i = document.querySelector('input[aria-label="Search devices"]'); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+await search("zzzz");
+ok(await waitFor("!document.querySelector('[data-groups] [data-pool-group]') && !!document.querySelector('[data-empty]')"), "Search: nothing matches, no group, an empty state");
+ok(await ev("!/[a-z]{3,} [a-z]{3,} [a-z]{3,} [a-z]{3,}/i.test(document.querySelector('[data-empty]').innerText)"), "…with no sentence");
+ok(await ev("[...document.querySelectorAll('[aria-label=\"Device type\"] [role=radio]')].some(b => b.querySelector('[aria-hidden]')?.textContent === '0' && b.textContent.startsWith('All'))"), "…and the type counts follow the search");
+await search("logt");
+ok(await waitFor("!!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]') && !document.querySelector('[data-pool-group=\"testpool\"]')"), "Search: a match keeps its group; a pool with no match is hidden");
+await search("");
+ok(await waitFor("!!document.querySelector('[data-pool-group=\"testpool\"]')"), "…cleared, every group again");
+// a pool's member in the table: its pool beside its name, and only Open (its pool starts, stops and releases it, as in the list)
+writeFileSync(join(T, "root/var/pool/testpool.json"), JSON.stringify({ pool: "testpool", model: "iPhone 17 Pro", cost_mb: 2000, members: { "device-a64-logtest": { id: "device-a64-logtest", state: "free", note: "" } } }));
+ok(await waitFor("!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]')", 15000), "Pools: a member leaves Offline for its pool");
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'Table').click()");
+ok(await waitFor("(() => { const r = document.querySelector('table[data-device-table] tr[data-device=\"device-a64-logtest\"]'); return !!r && r.innerText.includes('testpool') && !r.querySelector('button[aria-label=\"Start logtest\"], button[aria-haspopup=menu]'); })()"), "Table: a pool's member shows its pool, with no Start and no menu of its own");
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'List').click()");
+writeFileSync(join(T, "root/var/pool/testpool.json"), JSON.stringify({ pool: "testpool", model: "iPhone 17 Pro", cost_mb: 2000, members: {} }));
+ok(await waitFor("!!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]')", 15000), "…out of the pool, back in Offline");
+
+// ---- tooltips: inside the window, never over a device screen, wrapping when long
+// a screen's visible box: its rectangle cut by the window and every ancestor that clips (what the eye sees)
+const VIS = `window.__visScreens = () => [...document.querySelectorAll('canvas.screen, canvas.pairscreen, canvas.duo3d')].map(c => { const r = c.getBoundingClientRect(); let x0 = Math.max(r.x, 0), y0 = Math.max(r.y, 0), x1 = Math.min(r.right, innerWidth), y1 = Math.min(r.bottom, innerHeight); for (let a = c.parentElement; a; a = a.parentElement) { const cs = getComputedStyle(a); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { const b = a.getBoundingClientRect(); x0 = Math.max(x0, b.x); y0 = Math.max(y0, b.y); x1 = Math.min(x1, b.right); y1 = Math.min(y1, b.bottom); } } return { x: x0, y: y0, right: x1, bottom: y1, width: x1 - x0, height: y1 - y0 }; }).filter(c => c.width > 0 && c.height > 0)`;
+// every: the elements whose tooltips must all show (default: any element with one, none required)
+async function hoverAll(where, every) {
+  await ev(VIS);
+  const triggers = await ev(`[...document.querySelectorAll('${every || "[data-tip]"}')].map((e, i) => { e.setAttribute('data-tip-i', i); const r = e.getBoundingClientRect(); return { i, tip: e.dataset.tip, x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }; }).filter(t => t.w > 0 && t.h > 0 && t.x >= 0 && t.y >= 0 && t.x < innerWidth && t.y < innerHeight)`);
+  let bad = [], seen = 0;
+  for (const t of triggers) {
+    await mouse("mouseMoved", 1, 1);
+    await waitFor("!document.getElementById('x86sim-tip')", 1000);
+    await mouse("mouseMoved", t.x, t.y);
+    let r = null;
+    for (let k = 0; k < 15 && !r; k++) { await sleep(60); r = await ev("(() => { const e = document.getElementById('x86sim-tip'); if (!e || e.hidden || getComputedStyle(e).visibility !== 'visible') return null; const b = e.getBoundingClientRect(); const scr = window.__visScreens(); return { x: b.x, y: b.y, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight, hit: scr.some(c => b.x < c.right && c.x < b.right && b.y < c.bottom && c.y < b.bottom), text: e.textContent }; })()"); }
+    if (!r) { if (every) bad.push(`none for ${t.tip.slice(0, 40)}`); continue; }
+    // where it settles (a screen that is still fitting itself to the window moves it)
+    await sleep(300);
+    r = (await ev("(() => { const e = document.getElementById('x86sim-tip'); if (!e || e.hidden) return null; const b = e.getBoundingClientRect(); const scr = window.__visScreens(); return { x: b.x, y: b.y, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight, hit: scr.some(c => b.x < c.right && c.x < b.right && b.y < c.bottom && c.y < b.bottom), text: e.textContent }; })()")) || r;
+    seen++;
+    const inside = r.x >= 0 && r.y >= 0 && r.x + r.w <= r.vw + 0.5 && r.y + r.h <= r.vh + 0.5;
+    if (!inside || r.hit) bad.push(`${r.text.slice(0, 40)} @${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.w)}x${Math.round(r.h)}${r.hit ? " over the screen" : ""}`);
+  }
+  ok(seen > 0 && bad.length === 0, `tooltips ${where}: ${seen} shown${every ? ` of ${triggers.length}` : ""}, all inside the window and off the screen` + (bad.length ? ": " + bad.slice(0, 3).join(" | ") : ""));
+}
+// a stand-in device screen with tool buttons beside it, as on the device page (its tooltips must open away from it)
+const STAGE = `(() => { document.getElementById('tt-stage')?.remove(); const d = document.createElement('div'); d.id = 'tt-stage'; d.className = 'fixed z-50'; d.style.left = '0'; d.style.top = '60px';
+  const c = document.createElement('canvas'); c.className = 'screen'; c.width = 300; c.height = 600; c.style.width = (innerWidth < 500 ? innerWidth - 60 : 300) + 'px'; c.style.height = '600px'; d.append(c);
+  const col = document.createElement('div'); col.style.position = 'fixed'; col.style.top = '200px'; col.style.left = ((innerWidth < 500 ? innerWidth - 60 : 300) + 4) + 'px';
+  for (const [t, s] of [['Type text into the device', 'left'], ['A long explanation that has to wrap because it would not fit on one line beside the screen in a narrow window at all', 'left'], ['Top button', '']]) { const b = document.createElement('button'); b.textContent = '•'; b.className = 'btn ghost icon-sm'; b.setAttribute('data-tip', t); if (s) b.setAttribute('data-tip-side', s); col.append(b); }
+  d.append(col); document.body.append(d); return true; })()`;
+for (const [w, hh] of [[1280, 860], [800, 700], [390, 760]]) {
+  await vp(w, hh);
+  for (const [name, path] of [["Devices", "/#/"], ["Settings", "/#/settings"], ["Versions", "/#/versions"], ["device page", "/#/phone/device-a64-logtest"]]) {
+    await cdp("Page.navigate", { url: base + path });
+    await sleep(1500);
+    await hoverAll(`${name} ${w}×${hh}`);
+  }
+  await ev(STAGE);
+  await hoverAll(`beside a screen ${w}×${hh}`);
+  await ev("document.getElementById('tt-stage')?.remove()");
+}
+// a device's own window fitted to its screen and tools (float.rs fit, whose resizeBy here resizes the emulated window):
+// little room beside the tool column, yet every tool's tooltip shows
+{
+  const fit = await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.resizeBy = (dx, dy) => { window.__fit = [dx, dy]; };" });
+  let [w, hh] = [700, 900];
+  await vp(w, hh);
+  await cdp("Page.navigate", { url: base + "/?nodesync#/float/device-a64-logtest" });
+  for (let k = 0; k < 4; k++) {
+    await sleep(1200);
+    const d = await ev("(() => { const d = window.__fit; window.__fit = null; return d; })()");
+    if (!d) break;
+    [w, hh] = [w + d[0], hh + d[1]];
+    await vp(w, hh);
+  }
+  await hoverAll(`in a device's own window ${w}×${hh}`, "[role=toolbar] [data-tip]");
+  // made lower than its tools: they go into columns beside each other, all inside the window and off the screen
+  for (const [lw, lh] of [[630, 344], [360, 260]]) {
+    await vp(lw, lh);
+    ok(await waitFor(`(() => { const s = document.querySelector('.screenwrap').getBoundingClientRect(), b = [...document.querySelectorAll('[role=toolbar] [data-tip]')].map(e => e.getBoundingClientRect()).filter(r => r.width > 0); // (not the closed menu's)
+      return b.length > 10 && new Set(b.map(r => Math.round(r.left))).size > 1 && b.every(r => r.top >= 40 && r.bottom <= innerHeight && r.right <= innerWidth && r.left >= s.right); })()`, 3000), `Own window ${lw}×${lh}: every tool inside it, beside the screen`);
+  }
+  await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: fit.result.identifier });
+}
+await vp(1280, 860);
+
+{
+  const twin = join(T, "root/var/device-a64-twin");
+  mkdirSync(join(twin, "data/var/log"), { recursive: true });
+  writeFileSync(join(twin, "sim.env"), "SIMULATOR_UDID=00000000-0000-0000-0000-00000000AA02\n");
+  writeFileSync(join(twin, "name"), "device-a64-logtest\n");
+  const listed = async (n) => (await (await fetch(base + "/api/phones", { headers: h })).json()).phones.length === n;
+  const before = (await (await fetch(base + "/api/phones", { headers: h })).json()).phones.length;
+  for (let k = 0; k < 50 && !(await listed(before + 1)); k++) await sleep(100);
+  ok(await listed(before + 1), "Device page: a second device is listed, named like the first one's folder");
+  await cdp("Page.navigate", { url: base + "/?nodesync#/phone/device-a64-logtest" });
+  await cdp("Page.reload");
+  ok(await waitFor("document.querySelector('h1')?.textContent.trim() === 'logtest'", 8000), "Device page: the address's folder wins over another device's name");
+  rmSync(twin, { recursive: true, force: true });
+  for (let k = 0; k < 50 && (await listed(before + 1)); k++) await sleep(100);
+}
+
+// ---- the log panel (the fake device's log)
+await cdp("Page.navigate", { url: base + "/?nodesync#/phone/device-a64-logtest" });
+await ev("localStorage.setItem('x86sim.folds', JSON.stringify({logs: true})); localStorage.setItem('x86sim_prefs', JSON.stringify({codec: 'jpeg'}))");
+await cdp("Page.reload");
+ok(await waitFor("document.querySelectorAll('#dv-logbox .ll').length >= 33", 15000), "Logs: the device's lines");
+// the off device's leftover frame: drawn as a picture, under "Off"
+ok(await waitFor("(window.__x86simLat?.n || 0) > 0", 5000), "Screen: an off device's leftover frame is drawn");
+ok(await waitFor("(() => { const o = document.querySelector('.screenwrap .overlay'); return !!o && !o.hidden && o.innerText.trim().startsWith('Off') && [...document.querySelectorAll('[role=status]')].some(s => s.innerText.includes('logtest screen: Off')); })()", 5000),
+  "Screen: a device that is off says Off, frame ring or not");
+// a stream of the width the page asks for (the room's, down to a multiple of 16) is shown pixel for pixel: the canvas
+// is the stream's size in the display's pixels; any other stream fills the room
+ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh, e.res], d = devicePixelRatio;
+  e.res = 0;
+  const scr = ({ ...e.phoneInfo, ...e.info }).screen, room = e.roomWidth(), w = e.wantWidth(), hOf = (x) => Math.floor((scr[1] * x) / scr[0]) & ~1;
+  e.setSize(w, hOf(w)); const a = c.getBoundingClientRect();
+  e.setSize(w - 64, hOf(w - 64)); const b = c.getBoundingClientRect();
+  e.setSize(was[0], was[1]); e.res = was[2];
+  return room > 0 && w <= room && room - w < 16 && Math.abs(a.width * d - w) < 0.01 && Math.abs(a.height * d - hOf(w)) < 0.01 && b.width * d > room - 1.5; })()`),
+  "Screen: a stream of the room's width is shown pixel for pixel, another fills the room");
+// Resolution: Auto until chosen. Sharp asks for twice the room's width (the device's own where it has fewer pixels)
+// whatever Quality's cap, and a stream of twice the room's width is shown at exactly half its size
+ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh, e.res, e.quality], d = devicePixelRatio;
+  const scr = ({ ...e.phoneInfo, ...e.info }).screen, own = Math.min(...scr), room = e.roomWidth(), hOf = (x) => Math.floor((scr[1] * x) / scr[0]) & ~1;
+  e.res = 1; e.quality = 0; const w = e.wantWidth(), two = Math.floor((2 * room) / 16) * 16;
+  e.setSize(two, hOf(two)); const a = c.getBoundingClientRect();
+  e.setSize(was[0], was[1]); [e.res, e.quality] = [was[2], was[3]];
+  return was[2] === 0 && w === (two <= own ? two : Math.ceil(own / 16) * 16) && Math.abs(a.width * d - two / 2) < 0.01 && Math.abs(a.height * d - hOf(two) / 2) < 0.01; })()`),
+  "Stream: Sharp is twice the room's width, shown at exactly half its size");
+ok(await ev("(() => { const e = window.__x86simEngine; e.setRes(0); const kept = JSON.parse(localStorage.getItem('x86sim_prefs')).res === 0; e.setRes(1); const one = JSON.parse(localStorage.getItem('x86sim_prefs')).res === 1; e.setRes(0); return kept && one; })()"), "…a chosen Resolution is kept");
+ok(await ev("(() => { const ls = [...document.querySelectorAll('#dv-logbox .ll')]; return ls.every(l => l.getBoundingClientRect().height <= 19); })()"), "…one line per entry");
+ok(await ev("(() => { const l = [...document.querySelectorAll('#dv-logbox .ll')].find(l => l.innerText.includes('END')); const m = l.querySelector('.lm'); return m.scrollWidth > m.clientWidth + 5; })()"), "…a long entry cut short");
+ok(await ev("[...document.querySelectorAll('#dv-logbox .ll')].every(l => !l.hasAttribute('title') && !l.hasAttribute('data-tip'))"), "…no tooltip over the lines");
+await ev("[...document.querySelectorAll('#dv-logbox .ll')].find(l => l.innerText.includes('END')).scrollIntoView({block: 'center'})");
+let lr = await ev("(() => { const r = [...document.querySelectorAll('#dv-logbox .ll')].find(l => l.innerText.includes('END')).getBoundingClientRect(); return { x: r.x + 200, y: r.y + r.height / 2 }; })()");
+await mouse("mouseMoved", lr.x, lr.y);
+await sleep(200);
+const hovH = await ev("(() => { const l = [...document.querySelectorAll('#dv-logbox .ll')].find(l => l.innerText.includes('END')); return [l.getBoundingClientRect().height, l.matches(':hover')]; })()");
+ok(hovH[0] > 30, "…its full text on hover (" + hovH + ")");
+ok(await ev("document.getElementById('x86sim-tip') === null || document.getElementById('x86sim-tip').hidden"), "…and no tooltip");
+ok(await ev("(() => { const ls = [...document.querySelectorAll('#dv-logbox .ll')]; const e = ls.find(l => l.innerText.includes('error happened')), w = ls.find(l => l.innerText.includes('warning here')); return /text-red/.test(e.querySelector('.lm').className) && /text-amber/.test(w.querySelector('.lm').className) && /text-cyan/.test(e.querySelector('.ls').className) && e.querySelector('.lt').innerText.trim() === '10:01:01'; })()"), "…time, process colour, errors red and warnings amber");
+ok(await ev("/\\d+ lines/.test(document.querySelector('[data-fold=logs] [data-fold-sum]').innerText)"), "…the line count beside the title, open");
+// select text with the mouse
+await ev("document.getElementById('dv-logbox').scrollTop = 0");
+const r1 = await ev("(() => { const ls = [...document.querySelectorAll('#dv-logbox .ll')]; const a = ls[1].querySelector('.lm').getBoundingClientRect(), b = ls[3].querySelector('.lm').getBoundingClientRect(); return { x1: a.x + 2, y1: a.y + a.height / 2, x2: b.x + 40, y2: b.y + b.height / 2 }; })()");
+await mouse("mouseMoved", r1.x1, r1.y1);
+await mouse("mousePressed", r1.x1, r1.y1, { button: "left", buttons: 1, clickCount: 1 });
+for (let k = 1; k <= 5; k++) await mouse("mouseMoved", r1.x1 + (r1.x2 - r1.x1) * k / 5, r1.y1 + (r1.y2 - r1.y1) * k / 5, { button: "left", buttons: 1 });
+await mouse("mouseReleased", r1.x2, r1.y2, { button: "left", clickCount: 1 });
+const selTxt = await ev("getSelection().toString()");
+ok(/line 1/.test(selTxt) && selTxt.includes("\n"), "Logs: text selects with the mouse, across lines (" + JSON.stringify(selTxt.slice(0, 40)) + ")");
+ok(!(await ev("!!document.querySelector('#dv-logbox [data-picked=true]')")), "…and a drag that selects picks no line");
+await ev("getSelection().removeAllRanges()");
+// pick lines: a click, Shift+click for a range
+const lp = await ev("(() => [5, 8].map(i => { const r = document.querySelectorAll('#dv-logbox .ll')[i].getBoundingClientRect(); return { x: r.x + r.width - 20, y: r.y + r.height / 2 }; }))()");
+await click(lp[0].x, lp[0].y);
+await click(lp[1].x, lp[1].y, { modifiers: 8 });
+ok((await ev("document.querySelectorAll('#dv-logbox [data-picked=true]').length")) === 4, "Logs: a click picks a line, Shift+click a range (4 lines)");
+await click(lp[1].x, lp[1].y, { button: "right" });
+ok(await waitFor("(() => { const m = document.getElementById('dv-logmenu'); return m && m.matches(':popover-open') && m.innerText.includes('Copy the picked lines') && m.innerText.includes('Copy this line'); })()"), "…a right click: copy this line, the picked lines, all shown");
+const mb = await ev("(() => { const m = document.getElementById('dv-logmenu').getBoundingClientRect(); return m.x >= 0 && m.y >= 0 && m.right <= innerWidth && m.bottom <= innerHeight; })()");
+ok(mb, "…the menu inside the window");
+await ev("[...document.querySelectorAll('#dv-logmenu button')].find(b => b.innerText === 'Copy the picked lines').click()");
+await sleep(300);
+const clip = await ev("navigator.clipboard.readText().catch(e => 'ERR ' + e)");
+ok(/demo: line 5\ndemo: line 6\ndemo: line 7\ndemo: line 8$/.test(clip) || /Copied/.test(await text()), "…copies them (" + JSON.stringify(String(clip).slice(0, 60)) + ")");
+// follows the end while it shows; scrolled up, stays put
+await ev("document.getElementById('dv-logbox').scrollTop = 1e9");
+writeFileSync(LOG, readFileSync(LOG, "utf8") + logLines(100, 20));
+ok(await waitFor("[...document.querySelectorAll('#dv-logbox .ll')].some(l => l.innerText.includes('line 119'))", 5000), "Logs: new lines arrive");
+await sleep(300);
+ok(await ev("(() => { const b = document.getElementById('dv-logbox'); return b.scrollHeight - b.scrollTop - b.clientHeight < 40; })()"), "…and the end stays in view");
+await ev("document.getElementById('dv-logbox').scrollTop = 0");
+writeFileSync(LOG, readFileSync(LOG, "utf8") + logLines(200, 20));
+ok(await waitFor("[...document.querySelectorAll('#dv-logbox .ll')].some(l => l.innerText.includes('line 219'))", 5000), "…more lines");
+ok((await ev("document.getElementById('dv-logbox').scrollTop")) === 0, "…scrolled up: the view stays put");
+// Pause holds new lines back; Follow brings them
+await ev("[...document.querySelectorAll('[data-fold=logs] button')].find(b => b.innerText === 'Pause').click()");
+await sleep(1200);
+writeFileSync(LOG, readFileSync(LOG, "utf8") + logLines(300, 3));
+await sleep(2200);
+ok(!(await ev("[...document.querySelectorAll('#dv-logbox .ll')].some(l => l.innerText.includes('line 302'))")), "Logs: Pause holds new lines back");
+await ev("[...document.querySelectorAll('[data-fold=logs] button')].find(b => b.innerText === 'Follow').click()");
+ok(await waitFor("[...document.querySelectorAll('#dv-logbox .ll')].some(l => l.innerText.includes('line 302'))", 5000), "…Follow brings them");
+// the filter
+await ev(`(() => { const i = document.querySelector('input[aria-label="Filter logs"]'); i.value = "error"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+ok(await waitFor("(() => { const ls = [...document.querySelectorAll('#dv-logbox .ll')]; return ls.length === 1 && ls[0].innerText.includes('error happened'); })()", 5000), "Logs: the filter");
+// a narrow window: no time column
+await vp(700, 800);
+await sleep(300);
+ok(await ev("getComputedStyle(document.querySelector('#dv-logbox .ll .lt')).display === 'none'"), "Logs: no time column in a narrow window");
+await vp(1280, 860);
+await shot("device-logs");
+
+await cdp("Page.navigate", { url: base + "/#/settings" });
+await waitFor("document.body.innerText.includes('Appearance')");
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'Dark').click()");
+ok(await waitFor("document.documentElement.classList.contains('dark')"), "Settings › Appearance › Dark: the page turns dark");
+const saved = await (await fetch(base + "/api/hub/settings", { headers: h })).json();
+ok(saved.hub.appearance === "dark", "…and the setting is saved on the server");
+ok(await waitFor("document.body.innerText.includes('Devices at once')"), "Settings › Limits: the host-wide limits");
+await ev(`(() => { const i = [...document.querySelectorAll('label')].find(l => l.textContent === 'Devices at once').control; i.value = "4"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+await sleep(200);
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save' && b.closest('section') && b.closest('section').innerText.includes('Devices at once')).click()");
+ok(await waitFor("document.body.innerText.includes('Limits saved')"), "…saved");
+ok(/^X86SIM_MAX_DEVICES=4$/m.test(readFileSync(join(T, "cfg/x86sim/limits.env"), "utf8")), "…into limits.env");
+// Apple Account: Apple's SDK terms first (I agree, once: the flag in ~/.config/x86sim), then the sign-in
+ok(await waitFor("document.body.innerText.includes(\"Apple's SDK terms\")"), "Apple Account: Apple's SDK terms come first");
+ok(await ev("!document.querySelector('input[type=password]')"), "…no sign-in before I agree");
+ok(await ev("!!document.querySelector('a[href^=\"https://www.apple.com/legal/\"][target=_blank][rel~=noopener]')"), "…Apple's agreement, to read");
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'I agree').click()");
+ok(await waitFor("!!document.querySelector('input[type=password][autocomplete=current-password]')"), "Apple Account: I agree, then a password field (this machine's browser)");
+ok(existsSync(join(T, "cfg/x86sim/apple-terms.json")), "…the terms agreed to, kept in apple-terms.json");
+// System: the page follows the system's while it is open
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'System').click()");
+for (const dark of [true, false]) {
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }] });
+  ok(await waitFor(`document.documentElement.classList.contains('dark') === ${dark}`), `Settings › Appearance › System: the page turns ${dark ? "dark" : "light"} with the system`);
+}
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'Light').click()");
+ok(await waitFor("!document.documentElement.classList.contains('dark')"), "…and back to Light");
+await cdp("Page.navigate", { url: base + "/#/settings" });
+await sleep(1500);
+await shot("settings-light");
+// Develop › Download Xcode: the same sign-in in a dialog; Download waits for it
+await cdp("Page.navigate", { url: base + "/#/develop" });
+ok(await waitFor("[...document.querySelectorAll('button')].some(b => b.textContent.includes('Download Xcode') && !b.disabled)"), "Develop: Download Xcode is there before a sign-in");
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent.includes('Download Xcode')).click()");
+ok(await waitFor("!!document.querySelector('dialog[open] input[type=password]')", 15000), "Download Xcode: the dialog asks for the sign-in");
+ok(await ev("[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Download')?.disabled === true"), "…and Download waits for it");
+await shot("develop-download-xcode");
+await key("Escape");
+ok(await waitFor("!document.querySelector('dialog[open]')"), "…Esc closes it");
+// ---- a device in a window of its own (float.rs): Detach window opens it, the device's page is a placeholder
+// meanwhile (no second stream); Reattach on either side, closing the window, or its renderer dying gives it back.
+// Windows are DevTools targets; one is driven over a socket of its own
+{
+  const dt = `http://127.0.0.1:${readFileSync(join(T, "chrome/DevToolsActivePort"), "utf8").split("\n")[0]}`;
+  const pages = async () => (await (await fetch(dt + "/json/list")).json()).filter((t) => t.type === "page");
+  const until = async (f, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await f(); if (v) return v; await sleep(100); } return null; };
+  const floatWin = () => until(async () => (await pages()).find((t) => t.url.includes("#/float/device-a64-logtest")));
+  const gone = (id) => until(async () => !(await pages()).some((t) => t.id === id));
+  const attach = async (t) => {
+    const s = new WebSocket(t.webSocketDebuggerUrl);
+    await new Promise((r) => (s.onopen = r));
+    let n = 0;
+    const w = new Map();
+    s.onmessage = (m) => { const j = JSON.parse(m.data); if (w.has(j.id)) { w.get(j.id)(j); w.delete(j.id); } };
+    const call = (method, params = {}) => new Promise((r) => { const k = ++n; w.set(k, r); s.send(JSON.stringify({ id: k, method, params })); });
+    const fev = async (expr, userGesture = false) => (await call("Runtime.evaluate", { expression: expr, userGesture, awaitPromise: true, returnByValue: true })).result?.result?.value;
+    return { ev: fev, call, waitFor: (expr) => until(() => fev(expr)), close: () => s.close() };
+  };
+  // a click as a person's: the browser opens windows only from one
+  const gesture = (expr) => cdp("Runtime.evaluate", { expression: expr, userGesture: true, awaitPromise: true });
+  const DETACH = "document.querySelector('[role=toolbar] button[aria-label=\"Detach window\"]')";
+  const REATTACH = "[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === 'Reattach')";
+  const PLACEHOLDER = "document.body.innerText.includes('In its own window') && !document.querySelector('canvas.screen')";
+  const SCREEN = "!!document.querySelector('canvas.screen') && !document.body.innerText.includes('In its own window')";
+  await vp(1280, 860);
+  // a second hub tab: a Reattach must not take it for the window that opened the device's
+  const { targetId } = (await cdp("Target.createTarget", { url: base + "/#/settings", background: true })).result;
+  const other = await until(async () => (await pages()).find((t) => t.id === targetId));
+  await cdp("Page.navigate", { url: base + "/?nodesync#/phone/device-a64-logtest" });
+  ok(await waitFor(`!!${DETACH}`), "Own window: the device's toolbar has Detach window");
+  await gesture(`${DETACH}.focus(); ${DETACH}.click()`);
+  ok(await waitFor(PLACEHOLDER), "…the device's page: a placeholder, no screen");
+  ok(await waitFor(`document.activeElement === ${REATTACH}`), "…the focus on its Reattach (2.4.3)");
+  await shot("floated-placeholder");
+  const ft = await floatWin();
+  ok(!!ft, "…a window of its own at #/float/<device>");
+  if (ft) {
+    const fw = await attach(ft);
+    ok(await fw.waitFor("document.querySelector('header h1')?.textContent.trim() === 'logtest' && !!document.querySelector('[role=main] canvas.screen') && document.title.startsWith('logtest')"), "…the window: the device's name, its screen");
+    ok(await fw.ev("!document.querySelector('#pages, #dv-side') && !document.querySelector('button[aria-label=\"Detach window\"]') && !!document.querySelector('[role=toolbar][aria-label=\"Device tools\"] button[aria-label=\"Reattach\"]')"), "…no sidebar, no panels; Reattach where Detach was");
+    // fitted: the stage's content and its margin fill the window
+    await sleep(1200);
+    const room = await fw.ev(`(() => { const st = document.querySelector('[role=main] > div'); let l = 1e9, r = -1e9, t = 1e9, b = -1e9;
+      for (const k of st.children) { const c = k.getBoundingClientRect(); if (c.width <= 2 || c.height <= 2) continue; l = Math.min(l, c.left); r = Math.max(r, c.right); t = Math.min(t, c.top); b = Math.max(b, c.bottom); }
+      return [Math.round(st.clientWidth - (r - l)), Math.round(st.clientHeight - (b - t))]; })()`);
+    ok(room && room[0] <= 40 && room[1] <= 40 && Math.min(...room) <= 32, `…fitted to the screen and its tools (room left: ${room})`);
+    ok(await ev("window.name.startsWith('x86sim-hub-')") && (await ev("window.name")) !== (await (await attach(other)).ev("window.name")), "…each hub tab has a name of its own");
+    await fw.ev("document.querySelector('button[aria-label=\"Reattach\"]').click()", true);
+    ok(await gone(ft.id), "…the window's Reattach closes it");
+    ok(await waitFor(SCREEN), "…and the page has its screen again");
+    ok(await waitFor(`document.activeElement === ${DETACH}`), "…the focus back on Detach window (2.4.3)");
+    const ps = await pages();
+    ok(ps.filter((t) => t.url.includes("#/phone/device-a64-logtest")).length === 1 && ps.find((t) => t.id === other.id)?.url.endsWith("#/settings"), "…in the window that opened it, not the other hub tab or a new one");
+    fw.close();
+  }
+  await fetch(`${dt}/json/close/${other.id}`);
+  await cdp("Page.bringToFront");
+  await gesture(`${DETACH}.click()`);
+  const ft1 = (await waitFor(PLACEHOLDER)) && (await floatWin());
+  ok(!!ft1, "Own window: detached again");
+  await cdp("Page.reload");
+  ok(await waitFor(PLACEHOLDER, 10000), "…a reload of the page finds the window open");
+  await gesture(`${REATTACH}.focus(); ${REATTACH}.click()`);
+  ok(!!ft1 && (await gone(ft1.id)) && (await waitFor(SCREEN)), "…the placeholder's Reattach closes it and takes the screen back");
+  ok(await waitFor(`document.activeElement === ${DETACH}`), "…the focus back on Detach window (2.4.3)");
+  // the hub window that opened it closed: Reattach opens the device's page in a new tab
+  {
+    const { targetId } = (await cdp("Target.createTarget", { url: base + "/?nodesync#/phone/device-a64-logtest" })).result;
+    const b = await attach(await until(async () => (await pages()).find((t) => t.id === targetId)));
+    await b.waitFor(`!!${DETACH}`);
+    await b.ev(`${DETACH}.click()`, true);
+    const lone = await floatWin();
+    b.close();
+    await fetch(`${dt}/json/close/${targetId}`);
+    await gone(targetId);
+    const before = new Set((await pages()).map((t) => t.id));
+    const f = lone && (await attach(lone));
+    if (f) {
+      await f.waitFor("!!document.querySelector('button[aria-label=\"Reattach\"]')");
+      await f.ev("document.querySelector('button[aria-label=\"Reattach\"]').click()", true);
+      f.close();
+    }
+    const fresh = await until(async () => (await pages()).find((t) => !before.has(t.id) && t.url.includes("#/phone/device-a64-logtest")));
+    ok(!!lone && (await gone(lone.id)) && !!fresh, "Own window, its hub window closed: Reattach opens the device's page in a new tab and closes");
+    if (fresh) await fetch(`${dt}/json/close/${fresh.id}`);
+  }
+  // a device window opened by hand (as a link): Reattach makes it the device's page
+  {
+    const hand = await (await fetch(`${dt}/json/new?${encodeURIComponent(base + "/?nodesync#/float/device-a64-logtest")}`, { method: "PUT" })).json();
+    const f = await attach(hand);
+    await f.waitFor("!!document.querySelector('button[aria-label=\"Reattach\"]')");
+    await f.ev("document.querySelector('button[aria-label=\"Reattach\"]').click()", true);
+    ok(await f.waitFor("location.hash === '#/phone/device-a64-logtest' && !!document.querySelector('canvas.screen')"), "Own window opened by hand: Reattach makes it the device's page");
+    f.close();
+    await fetch(`${dt}/json/close/${hand.id}`);
+  }
+  await cdp("Page.bringToFront");
+  ok(await waitFor(SCREEN), "…the page keeps its screen");
+  // closed by hand once its page is up, and at once (before its page could say anything)
+  for (const [when, settle] of [["once it is up", true], ["as it opens", false]]) {
+    await gesture(`${DETACH}.click()`);
+    await waitFor(PLACEHOLDER);
+    const t = await floatWin();
+    if (t && settle) { const f = await attach(t); await f.waitFor("!!document.querySelector('header h1')"); f.close(); }
+    if (t) await fetch(`${dt}/json/close/${t.id}`);
+    const back = !!t && (await gone(t.id)) && (await waitFor(SCREEN, 12000));
+    ok(back, `…a window closed by hand ${when} gives the screen back` + (back ? "" : ` (windows: ${(await pages()).map((p) => p.url.split("#")[1]).join(", ")})`));
+  }
+  // a device window from elsewhere (not opened by this page) makes the page a placeholder too; its renderer gone (the
+  // window stays, answering nothing), the page takes the screen back
+  const dead = await (await fetch(`${dt}/json/new?${encodeURIComponent(base + "/?nodesync#/float/device-a64-logtest")}`, { method: "PUT" })).json();
+  ok(await waitFor(PLACEHOLDER), "…a device window opened elsewhere: the page is a placeholder");
+  const f = await attach(dead);
+  f.call("Page.crash");
+  await sleep(300);
+  f.close();
+  ok(await waitFor(SCREEN, 12000), "…its renderer gone, the page has its screen again");
+  await fetch(`${dt}/json/close/${dead.id}`);
+}
+ok(consoleErrors.length === 0, "no errors in the console" + (consoleErrors.length ? ": " + consoleErrors.slice(0, 3).join(" | ") : ""));
 clearTimeout(deadline);
-console.log(`${passed} passed, ${failed} failed`);
+console.log(`hub-web: ${passed} passed, ${failed} failed`);
+ws.close();
+cleanup();
 process.exit(failed ? 1 : 0);

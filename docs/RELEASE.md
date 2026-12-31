@@ -21,8 +21,7 @@ device.
 | arm64jit | `x86sim build arm64jit` (core `arm64jit.rs`): libarm64jit.so, a64hugecopy and host/arm64host (built with Darling's in-tree ld64 and Darling's own SDK) copied into the prefix | no | no |
 | mtlvk | `make mtlvk` (Rust, Vulkan through the loader) | no | needs the user's Vulkan driver at run time |
 | Retail stack | `make retail` (`build/retail.sh`: `ikernel` with dynarmic, `fwprep` in Go, `gpu-host` / `reims-vgpu` on `metal2vulkan`, pinned guest drivers/daemons from iDroid's release APK) | no | optional for simulators; bundled in AppImage |
-| App | `build/web.sh` (the hub's page), `cargo build --release` in tools/launcher/app (`x86sim-app`, the desktop app) | no | needs a Vulkan or OpenGL driver at run time; without one the page opens in a browser |
-| Launcher | `cargo build --release` in tools/launcher, after the page (one program, x86sim: its hub `x86sim serve` has the page built in) | no | no |
+| Launcher | `cargo build --release` in tools/launcher (one program, x86sim: its hub `x86sim serve` has the page built in; the page: build/web.sh, committed) | no | no |
 | iOS runtime | `x86sim runtime fetch 24B8117`: Apple catalogue + gdmf, 8 GB download (curl, resumable), `ipsw fw aea` decrypt, the Apple Archive reader (core aar.rs), `7z x -snld`, symlink repair. ~45 GB free during, ~30 GB after | no | Apple content: per machine, never redistributed |
 | Retail firmware | `x86sim firmware fetch <model>` (e.g. `iPhone14,7`, `MacBookAir10,1`): IPSW range fetch from Apple's CDN, `fwprep install` into `runtimes/retail/`. 5–14 GB download, 12–30 GB prepared | no | Apple content: per machine, never redistributed |
 | Maps seed | the boot writes `runtimes/geo-seed` (geod's seed manifest; geod downloads Apple's resources itself) | no | nothing to ship |

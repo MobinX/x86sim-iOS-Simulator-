@@ -29,8 +29,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-// The page (tools/launcher/app: the app for the browser, compiled to WebAssembly; built by build/web.sh into dist/): every
-// file of it embedded (build.rs makes the table), nothing from a CDN.
+// The page (tools/launcher/web: Rust, Dioxus, compiled to WebAssembly; built by build/web.sh into dist/): every file of
+// it embedded (build.rs makes the table), no Node at build or run time, nothing from a CDN.
 mod web_files {
     include!(concat!(env!("OUT_DIR"), "/web_files.rs"));
 }
@@ -817,7 +817,7 @@ impl Server {
                     retail: i.retail.is_some(),
                     caps: crate::caps::of(i).into_iter().map(String::from).collect(),
                     pairable: crate::pairs::can_pair(i) && !crate::pool::is_template(&i.id),
-                    // its screen in points (a pair is drawn at one scale)
+                    // its screen in points (a pair is drawn at one scale: the page's pairview.js)
                     pt: vec![(i.screen.0 as f32 / i.scale.max(1.0)).round() as f64, (i.screen.1 as f32 / i.scale.max(1.0)).round() as f64],
                     pair: active,
                     pairs: mine,
@@ -943,7 +943,7 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             if let (Some(t), Some(_)) = (req.query.get("t"), srv.grant(&req)) {
                 extra.push(token_cookie(&req, t));
             }
-            return respond(&mut s, 200, "text/html; charset=utf-8", &extra, web_file("/index.html").map_or(b"This x86Sim was built without its page: run build/web.sh, then build tools/launcher again. The desktop app works.", |f| f.1));
+            return respond(&mut s, 200, "text/html; charset=utf-8", &extra, web_file("/index.html").map(|f| f.1).unwrap_or_default());
         }
         "/favicon.ico" => return respond(&mut s, 204, "image/x-icon", &[], b""),
         // a device hub's readiness (devicehub.rs): the server answers, nothing more
@@ -951,18 +951,10 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
         _ => {}
     }
     // the page's other files (no data in them: the token check comes with the API / socket); the big ones gzip-
-    // compressed once for browsers that take it, its program as it was built, compressed
-    let accepts = req.headers.get("accept-encoding").is_some_and(|a| a.split(',').any(|e| e.trim().starts_with("gzip")));
-    if let Some((_, z)) = web_file(&format!("{p}.gz")) {
-        if accepts {
-            return respond(&mut s, 200, content_type(&p), &[("Content-Encoding", "gzip".to_string()), ("Vary", "Accept-Encoding".to_string())], z);
-        }
-        let mut whole = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(z), &mut whole);
-        return respond(&mut s, 200, content_type(&p), &[], &whole);
-    }
+    // compressed once for browsers that take it
     if let Some((key, data)) = web_file(&p) {
         static PACKED: Mutex<Vec<(&'static str, &'static [u8])>> = Mutex::new(Vec::new());
+        let accepts = req.headers.get("accept-encoding").is_some_and(|a| a.split(',').any(|e| e.trim().starts_with("gzip")));
         if accepts && data.len() > 4096 {
             let z = {
                 let mut g = PACKED.lock().unwrap();
@@ -1466,12 +1458,10 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     let model3d = inst.inner.is_some() && crate::devicemodel::present();
     let both = q.get("duo").map(String::as_str) == Some("1") && model3d;
     let on = |k: &str| q.get(k).is_some_and(|v| v != "0");
-    // (raw=only: the desktop app, which decodes nothing)
-    let only = q.get("raw").is_some_and(|v| v == "only");
     let codec = match q.get("codec").map(String::as_str) {
         Some("jpeg") => Codec::Jpeg,
         // the CPU's H.264 takes up to two cores and 30 ms a frame: a browser here that can show pixels gets them instead
-        _ if local && (only || on("raw") && !both && !video::gpu_encodes()) => Codec::Raw,
+        _ if on("raw") && local && !both && !video::gpu_encodes() => Codec::Raw,
         _ => Codec::H264,
     };
     if codec == Codec::Raw && !on("fps") {
