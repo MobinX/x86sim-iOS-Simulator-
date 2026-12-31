@@ -795,9 +795,10 @@ Measured 2026-12-23 on a MacBook Air (M1) with macOS 27.3.1, a Ryzen 9800X3D and
   looked at before it, so a press becomes three looks and a pinch (`gaze` in the launcher's retail/panel.rs). Two things of its compositor are refused by metal2vulkan, both only for what the headset's cameras
   would show: people breaking through (`fsBreakthroughMesh*`, an imageblock) and the room's light (`fsMRLighting`). On
   WSL 2 a Dozen without x86sim/mesa#14 (layers and stencil values from shaders) leaves out some shadows and masks more.
-  An Intel laptop GPU draws one window at ~30
-  frames a second and the Home View over a window at ~9: the compositor's 4-sample extended-range pictures are
-  blended in the shader, once per sample.
+  An Intel laptop draws the Home View at ~45
+  frames a second, a window at ~49 and the Home View over a window at ~23, its GPU busy less than a fifth of the time.
+  Its shaders blend what they draw themselves, which metal2vulkan leaves to the GPU's own blending where a pass has one
+  color attachment (x86sim/metal2vulkan#37).
 - **The guest's own programs** are iDroid's release builds while ikernel and fwprep follow iDroid's main branch: two pins
   in build/retail.sh. The Metal drivers are v0.14.1's, and move with the reims-vgpu commit of iDroid's
   `gpu/sources.lock`: gpu-host tells a driver only of the calls of its own version. (With v0.12.0's drivers no process
