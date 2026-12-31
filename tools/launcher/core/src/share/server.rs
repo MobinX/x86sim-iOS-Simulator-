@@ -460,16 +460,18 @@ pub fn is_wsl() -> bool {
 
 fn local_owner_with(uid: Option<u32>, my_uid: u32, wsl: bool, owner_token: bool) -> bool {
     match uid {
-        Some(u) => u == my_uid,
+        Some(u) if u == my_uid => true,
         // WSL 2's relay: any Windows process (another Windows account, a background app) reaches 127.0.0.1 this way,
-        // so the connection alone says nothing about who it is; the owner's token, kept in this user's Linux home, does
-        None => wsl && owner_token,
+        // so the connection alone says nothing about who it is; the owner's token, kept in this user's Linux home, does.
+        // Its socket is not listed, or (WSL 3.0.5) listed as root's; root here can read the token anyway
+        None | Some(0) => wsl && owner_token,
+        Some(_) => false,
     }
 }
 
 /// Whether a request is the server's user at this machine (local_trusted plus the peer's uid): their own process, or
-/// on WSL 2 the Windows host's loopback relay (no /proc/net/tcp entry) when the request carries the owner's token.
-/// Another Linux user's socket is listed in /proc/net/tcp with its own uid and is refused either way.
+/// on WSL 2 the Windows host's loopback relay (no /proc/net/tcp entry, or root's) when the request carries the owner's
+/// token. Another Linux user's socket is listed in /proc/net/tcp with its own uid and is refused either way.
 pub fn local_owner(req: &Req, owner_token: bool) -> bool {
     local_trusted(req) && local_owner_with(peer_uid(req.peer, req.local), unsafe { libc::getuid() }, is_wsl(), owner_token)
 }
@@ -2141,12 +2143,15 @@ mod tests {
                 assert!(local_owner_with(Some(1000), 1000, wsl, tok));
                 assert!(!local_owner_with(Some(1001), 1000, wsl, tok));
             }
-            // no socket of ours on Linux: never
+            // no socket of ours on Linux, or root's: never
             assert!(!local_owner_with(None, 1000, false, tok));
+            assert!(!local_owner_with(Some(0), 1000, false, tok));
         }
-        // the WSL 2 relay (any Windows process): only with the owner's token
-        assert!(!local_owner_with(None, 1000, true, false));
-        assert!(local_owner_with(None, 1000, true, true));
+        // the WSL 2 relay (any Windows process; WSL 3.0.5 lists its socket as root's): only with the owner's token
+        for relay in [None, Some(0)] {
+            assert!(!local_owner_with(relay, 1000, true, false));
+            assert!(local_owner_with(relay, 1000, true, true));
+        }
     }
 
     #[test]
