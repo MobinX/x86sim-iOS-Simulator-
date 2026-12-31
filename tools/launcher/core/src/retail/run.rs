@@ -378,15 +378,17 @@ fn install_guest(root: &Path, inst: &crate::instance::Instance, driver: super::D
 
 /// Once per device: the host's time zone in place of the firmware's UTC, as a simulator starts with it. One it has already
 /// (x86sim timezone, Settings, its location) stays, and so does UTC when somebody chooses that later.
-fn time_zone(root: &Path) -> Result<()> {
+/// A Mac's link is /etc/localtime, into /var/db/timezone/zoneinfo as its tzlinkd makes it, and its firmware's zone US/Pacific.
+fn time_zone(root: &Path, mac: bool) -> Result<()> {
     let done = root.join("private/var/db/.x86sim-timezone"); // (with the device's data: an erased one starts anew)
-    let link = root.join("private/var/db/timezone/localtime");
-    if done.exists() || !std::fs::read_link(&link).is_ok_and(|t| t.ends_with("zoneinfo/UTC")) {
+    let (link, first, into) = if mac { ("private/etc/localtime", "zoneinfo/US/Pacific", "/var/db/timezone/zoneinfo") } else { ("private/var/db/timezone/localtime", "zoneinfo/UTC", "/usr/share/zoneinfo") };
+    let link = root.join(link);
+    if done.exists() || !std::fs::read_link(&link).is_ok_and(|t| t.ends_with(first)) {
         return Ok(());
     }
     if let Some(zone) = crate::boot::host_time_zone().filter(|z| root.join("usr/share/zoneinfo.default").join(z).symlink_metadata().is_ok()) {
         std::fs::remove_file(&link)?;
-        std::os::unix::fs::symlink(Path::new("/usr/share/zoneinfo").join(zone), &link)?;
+        std::os::unix::fs::symlink(Path::new(into).join(zone), &link)?;
     }
     Ok(std::fs::write(done, "")?)
 }
@@ -498,7 +500,7 @@ pub fn run(dir: &Path) -> Result<i32> {
             Err(e) => eprintln!("retail: the camera: {e:#}"),
         }
     }
-    if let Err(e) = time_zone(&p.root) {
+    if let Err(e) = time_zone(&p.root, fw.driver == super::Driver::Mac) {
         eprintln!("retail: the time zone: {e:#}");
     }
     if let Err(e) = install_guest(&p.root, &inst, fw.driver) {
@@ -527,9 +529,11 @@ pub fn run(dir: &Path) -> Result<i32> {
         let (speaker, alive) = (p.audio.clone(), alive.clone());
         std::thread::spawn(move || super::audio::serve(speaker, sk, alive));
     }
-    let mouse = fw.mouse().then(|| (fw.screen.0 as f32 / fw.scale as f32, fw.screen.1 as f32 / fw.scale as f32));
+    let points = (fw.screen.0 as f32 / fw.scale as f32, fw.screen.1 as f32 / fw.scale as f32);
+    let mouse = fw.mouse().then_some(points);
     let link = super::panel::Link::new(mouse.is_some() || fw.model_id.starts_with("AppleTV"), mouse, inst.sock.with_file_name("hwkeyboard"));
     let link = if fw.driver == super::Driver::Vision { link.with_gaze() } else { link };
+    let link = if fw.model_id.starts_with("iPad") { link.with_pad_mouse(points) } else { link };
     {
         let (sock, ring, link, alive) = (p.panel.clone(), inst.ring.clone(), link.clone(), alive.clone());
         std::thread::spawn(move || super::panel::serve_frames(sock, ring, link, alive));

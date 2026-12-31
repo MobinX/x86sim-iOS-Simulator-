@@ -502,7 +502,8 @@ impl Ctx<'_, '_> {
             let shell = before.as_ref().and_then(|_| crate::liveness::shell_pid(&inst));
             let r = self.helper("globalprefs", kw)?;
             let now = langs_of(&r);
-            if before.is_some_and(|b| b != now) {
+            // (a Mac has no SpringBoard: its apps take the language at their next start, as System Settings says)
+            if before.is_some_and(|b| b != now) && !crate::retail::guest::is_mac(&self.dev) {
                 match shell.filter(|_| !no_wait) {
                     Some(old) => {
                         self.note("x86sim locale: set; the language changed, so SpringBoard restarts (as on Apple's simulator; running apps close): waiting for it");
@@ -547,6 +548,14 @@ impl Ctx<'_, '_> {
                 known(&z)?;
                 kw["zone"] = json!(z);
             }
+            // a Mac's tzlinkd links only to a zone file of root's, which the firmware's on the device's overlay are not:
+            // its /etc/localtime is pointed here, through the running device's root, and openurl announces the change
+            if let (Some(z), true) = (kw["zone"].as_str(), crate::retail::guest::is_mac(&self.dev)) {
+                let root = crate::retail::install::root_view(&crate::instance::load(&self.dev)).context("x86sim timezone: the device's root")?;
+                let (link, new) = (root.join("private/etc/localtime"), root.join("private/etc/.localtime.x86sim"));
+                let _ = std::fs::remove_file(&new);
+                std::os::unix::fs::symlink(Path::new("/var/db/timezone/zoneinfo").join(z), &new).and_then(|_| std::fs::rename(&new, &link)).context("x86sim timezone: /etc/localtime")?;
+            }
             let r = self.helper("timezone", kw)?;
             self.out(r["zone"].as_str().unwrap_or(""));
             return Ok(());
@@ -582,7 +591,9 @@ impl Ctx<'_, '_> {
                     self.ui_set_offline(w, v)?;
                 }
             }
-            if self.running() {
+            if crate::retail::is_retail(&self.dev) {
+                self.note("x86sim fidelity: effects changed now; a retail device keeps its panel's scale (a simulator's fast is 2x)");
+            } else if self.running() {
                 self.note("x86sim fidelity: effects changed now; the screen scale applies at the next boot (x86sim restart)");
             }
         }

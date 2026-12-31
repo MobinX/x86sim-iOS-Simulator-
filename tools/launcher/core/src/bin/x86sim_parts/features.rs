@@ -5,7 +5,8 @@ use x86sim_core::{caps, features, instance};
 
 pub fn run(dev: &Path, mut args: Vec<String>, json: bool) -> Result<()> {
     let inst = instance::load(dev);
-    if let Some(why) = caps::lacks(&inst, caps::Cap::Switches) {
+    // (features set|get clock: the clock's group, which every retail device has)
+    if let Some(why) = caps::lacks(&inst, caps::of_command("features", &args).unwrap_or(caps::Cap::Switches)) {
         return Err(x86sim_core::exit::fail(3, format!("{}: {why}", inst.name)));
     }
     let sub = if args.is_empty() { "list".to_string() } else { args.remove(0) };

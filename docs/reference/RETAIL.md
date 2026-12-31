@@ -562,22 +562,35 @@ A retail Apple TV, Apple Watch and Vision Pro have x86Sim's guest parts for `App
 other groups refuse with exit 3 (`caps.rs`). iDroid's app installer and its network service, built by x86Sim for tvOS,
 watchOS and visionOS, go in with them: `install` works, and so does the internet, which these devices had not before.
 watchOS 27's welcome tour ("hello", Start), which lets no app open while it is up, is switched off at each start
-(`TMTourModeShouldBeSuppressed`).
+(`TMTourModeShouldBeSuppressed`). The slowed clock is ikernel's and every retail device has it: `features set clock on`
+(of the switches the one a device that is not an iPhone or iPad takes), then `clock` after the next start.
 
 HomeView gets an Apple TV's parts; that was not tried.
 
 On a Vision Pro, `launch` is refused until its Home View is up (`x86sim wait home`: about 2 minutes). An app whose window
 is drawn for the first time can take a minute or two to show, and `snapshot` calls it busy meanwhile. Safari's page is
-in a snapshot, its toolbar (a panel outside the window) is not. A `push` to the test app was refused (`UNErrorDomain`
-2003).
+in a snapshot, its toolbar (a panel outside the window) is not. A `push` goes to an app that has asked to notify and
+was allowed, as on an iPhone; to one that never asked, visionOS's usernotificationsd refuses it (`UNErrorDomain` 2003,
+"Repository could not save notification. Source is not authorized."), which is what the first test app met.
 
 A retail Mac has the app commands (`listapps`, `appinfo`, `launch` with its arguments, environment and `--console`,
 `terminate`, `openurl`, `install`, `uninstall`, `pidof`), `spawn` and macOS's own `log`. Its part (`host/openurl/mac.m`)
 is an agent of its user's session, which `fwprep job` puts among macOS's own, with its files in `~/Library/x86sim`
 (`X86SIM_HOME`). So they answer once the user has logged in: `x86sim type darwin --keys`, then `x86sim key return`.
 `install` takes a Mac app, as a folder or in a zip or tarball, and copies it to `/Applications`. `terminate` gives an
-app 1.5 s to quit by itself, then ends it. Apple's own apps are not uninstalled. `push` and settings are not on a Mac
-yet.
+app 1.5 s to quit by itself, then ends it. Apple's own apps are not uninstalled.
+
+The settings work on a Mac as macOS's own System Settings makes them: `ui appearance` through SkyLight
+(`SLSSetAppearanceThemeLegacy`: every app turns at once), `ui increase_contrast`, `reduce_transparency` and
+`reduce_motion` through HIServices' `_AXInterfaceSet...Enabled` (Accessibility > Display), `pbcopy` / `pbpaste` /
+`pbsync` on NSPasteboard, `locale`, `privacy`, `location`, `addmedia` and `keychain reset` as on an iPhone, and `timezone`:
+core points the running Mac's `/etc/localtime` at the zone and openurl announces it (macOS's tzlinkd links only to a zone
+file of root's, which the firmware's files on the device's overlay are not); a new Mac starts with the host's zone. They
+refuse with exit 3 what a Mac has not: `ui content_size` (no Dynamic Type), `status_bar` (a menu bar), `documents` (no
+Files app), and `push`: macOS's usernoted takes an app's notification only from a program signed as that app or
+entitled for its bundle id by name (`com.apple.private.usernotifications.bundle-identifiers`, compared name by name), and
+the simulator's way in (`notification-simulator`) does not lift that on a Mac as it does on iOS. It would take a helper
+signed for each app, and the app allowed to notify, whose question macOS asks in a banner.
 
 `snapshot` and the commands that name an element (`tap`, `type --into`, `scroll`, `wait-for` and the others) work on a
 Mac once its user has logged in. `host/macax` reads the app in front (its windows, menu bar and open menu), dialogs above
@@ -603,11 +616,11 @@ refuses with exit 3.
 | `erase`, `clone` | works | a copy of the device folder with its own UDID and, at its first boot, its own hardware identity; erase keeps both ([A device's copies](#a-devices-copies)) |
 | `ui`, `status_bar`, `pbcopy`, `pbpaste`, `keychain reset`, `locale` | works | through openurl in the device (devctl.m), the same answers; a new device's languages are `en` where the simulator's are `en-US`. A `status_bar` override outlives a reboot on a retail device (SystemStatus keeps it; `status_bar clear` ends it), not on a simulator |
 | `pbsync` | works | both ways (tried 2026-12-30 with a stand-in for `wl-copy` / `wl-paste`: the test host has no desktop) |
-| `timezone` | works | a new device starts with the host's, as a simulator; a change is there at once on a running device, as Settings > General > Date & Time sets it: Set Automatically off in timed (CoreTime), then tzlinkd points `/var/db/timezone/localtime` at the zone (libutil's `tzlink`; entitlements com.apple.timed, com.apple.tzlink.allow). A simulator takes its zone at the next boot; a retail device that is off is refused |
+| `timezone` | works | a new device starts with the host's, as a simulator; a change is there at once on a running device, as Settings > General > Date & Time sets it: Set Automatically off in timed (CoreTime), then tzlinkd points `/var/db/timezone/localtime` at the zone (libutil's `tzlink`; entitlements com.apple.timed, com.apple.tzlink.allow). A simulator takes its zone at the next boot; a retail device that is off is refused. A Mac's: core points its `/etc/localtime` at the zone (above) |
 | `pair`, `unpair`, `pair_activate`, `pair_set`, `list pairs` | works | a retail iPhone with a retail Watch (a simulator with a simulator); WatchConnectivity (messages with replies, application context, user info, files); an app installed on the iPhone brings its Watch app to the Watch. A change applies at a restart, as on a simulator |
 | `env` | works | each step at once on a running device, as on a simulator (`show` too) |
 | `saved` | works | save (12 s), list, restore (8 s; the restored device is a new phone with its own UDID and hardware identity, as a simulator's restore has its own UDID), delete. `saved test` runs XCTest: not tried since `test` works |
-| `fidelity` | in part | `fast` turns on Reduce Transparency and Reduce Motion at once; the screen stays at the device's own scale, 2x is a simulator's |
+| `fidelity` | in part | `fast` turns on Reduce Transparency and Reduce Motion at once, and says so; the screen stays at the panel's own scale, also after a restart (no retail boot reads the setting: iOS draws at the scale of the firmware's panel), where a simulator's `fast` is 2x |
 | **Agents** | | |
 | `snapshot` (`--diff`, `--all`, `--json`, `--compact`, `--ocr`) | works | the same lines and JSON; `--json` and `--compact` checked |
 | `find` | works | |
@@ -637,8 +650,8 @@ refuses with exit 3.
 | `gamepad` | works | as on a simulator; an Xbox Wireless Controller to apps. It is connected at the first command, and iOS takes 3 to 10 s to hand it to the app on screen: what is pressed before then is lost, so connect it first (`gamepad stick left 0 0`) |
 | `standby show\|hide` | works | an iPhone in landscape and locked, as on a simulator (`orientation landscapeleft`, `lock`; `lock` again turns the screen off). The phone says it is charging; libsimax tells SpringBoard's CoreMotion that it stands on a charger. The first time iOS shows its welcome to StandBy |
 | `gesture` | works | a Watch's double tap and wrist flick, as on a simulator: openurl hands them to Apple's `watchgesturesd`, whose own recognizer (motion sensors) libsimshim leaves out |
-| `trackpad` | not yet | not on iDroid's panel link |
-| `pointer` | works | a retail Mac's mouse ("A Mac's mouse"); an iPad's not tried |
+| `trackpad` | works | an iPad's: `on` attaches a pointing device, `off` takes it away (ikernel's mouse slot, 'IDMD'). iDroid's panel link has a mouse, not a trackpad, so iPadOS sees a mouse where a simulator's is Apple's trackpad device; neither simulates trackpad gestures (pinch / pan2 instead). Another device refuses it |
+| `pointer` | works | a retail Mac's mouse ("A Mac's mouse"); an iPad's: a mouse attached at the first command, as Apple's simulator adds one for pointer capture, then placed, moved, clicked and scrolled as a Mac's (`at` exact, `move` in points); `remove` takes it away. iPadOS draws its pointer on a layer of its own, which screenshots leave out |
 | `fps` | works | |
 | `inspect` | works | as on a simulator: its pages and JSContexts (`--list`, MCP `web_targets`), an inspector session on one (MCP `web_eval`, `web_console`, `web_dom`, `web_network`; WebKit's own frontend in the browser) |
 | **Apps** | | |
@@ -647,13 +660,13 @@ refuses with exit 3.
 | `launch` | works | arguments, `--env`, `--console` and `--terminate-running-process` as on the simulator (an app launched again with `--console` while it runs keeps its pid on both) |
 | `terminate`, `listapps`, `appinfo` | works | appinfo's and get_app_container's paths are the device's files through its root while it runs |
 | `get_app_container` | works | app, data and group containers |
-| `push`, `privacy`, `location`, `addmedia` | works | the same answers; `location` (`set`, `start` a route, `run` a scenario, `clear`) is the simulated location of locationd (CLSimulationManager), as on a simulator: iDroid's idroid-location hands locationd the boot's fix and is not asked again |
+| `push`, `privacy`, `location`, `addmedia` | works | the same answers; `location` (`set`, `start` a route, `run` a scenario, `clear`) is the simulated location of locationd (CLSimulationManager), as on a simulator: iDroid's idroid-location hands locationd the boot's fix and is not asked again. `push` reaches an app that asked to notify and was allowed (a Vision Pro's usernotificationsd refuses one that never asked: 2003); a Mac refuses it (above) |
 | `motion` | works | as on a simulator: accelerometer, gyro, magnetometer and device motion in third-party apps (host/simmotion, loaded by libsimshim) |
 | `bgtask` | works | as on a simulator: an app's BGTaskScheduler tasks, run now or expired (host/simbg; openurl wakes the app, as real iOS has no `notifyutil`) |
 | `camera` | works | the same pictures, but iOS's own cameracaptured takes them, through iDroid's capture provider: Apple's Camera app and every other app has them, not third-party apps alone. A back and a front lens from the device's next start; `off` leaves them there, black, until the feature is off too (`features set camera off`) |
 | `haptics`, `nfc`, `arkit` | works | as on a simulator: what an app plays in `haptics log`, tags held up with `nfc tap`, ARKit world tracking whose camera turns with `motion` (simshim_haptics.c, simshim_nfc.c and simshim_arkit.c, in libsimfeatures, which `X86SIM_FEATURES_DYLIB` names to the loader in an app) |
-| `bluetooth` | works in your apps | as on a simulator, the same files and log; iOS asks its question at an app's first use. The virtual radio is a service of its own to which third-party apps' CoreBluetooth is turned (simshim_bluetooth.m): iOS's own bluetoothd keeps running, without a radio, so Settings, Bluetooth and Apple's apps do not see the virtual peripherals |
-| `clock`, `catchup` | works | with the feature `clock`, as on a simulator. ikernel itself runs on the slowed clock (its `kernel/slow_clock.h`): apps, timers, animations and the display's beat go together, the GPU, sound and the network stay on real time |
+| `bluetooth` | works in your apps | as on a simulator, the same files and log; iOS asks its question at an app's first use. The virtual radio is a service of its own to which third-party apps' CoreBluetooth is turned (simshim_bluetooth.m): iOS's own bluetoothd keeps running, without a radio, so Settings, Bluetooth and Apple's apps do not see the virtual peripherals. Tried on an iPhone and an iPad |
+| `clock`, `catchup` | works | with the feature `clock` (`features set clock on`, which every retail device takes, though the other switches are an iPhone's and an iPad's), as on a simulator. ikernel itself runs on the slowed clock (its `kernel/slow_clock.h`): apps, timers, animations and the display's beat go together, the GPU, sound and the network stay on real time. At 0.5 a program in the device read 5.3 s over 11.9 s on an iPhone and 5.2 s over 10.8 s on a Mac |
 | `log stream --app` | works | the app relaunched with its os_log formatted into a file, as on a simulator |
 | `log show` | works | logd's store, read by a program of x86Sim's (host/oslog), as the firmware has no `log` |
 | `log stream` | works | the same store read twice a second ("A program's logs") |
@@ -670,7 +683,7 @@ refuses with exit 3.
 | `spawn` | works | a program of the device's system (`ifconfig`; a real iOS has no shell) or a file here, copied in; runs as mobile (uid 501; a simulator's as 0); host paths among the arguments are not passed through |
 | `diagnose`, `monitor`, `icloud_sync` | works | `icloud_sync` answers the simulator's own error (BRCloudDocsErrorDomain 153). `monitor` starts and ends as on a simulator; no change was made while it ran |
 | `install_app_data` | works | the same package, the app's data container replaced |
-| `darwinup` | as on a simulator | the launcher answers it; there is no darwinup here |
+| `darwinup` | as on a simulator | the launcher answers it, the same text on a retail iPhone (`-n ios list`: no SDK root for that platform); there is no darwinup here |
 | `getenv`, `logverbose` | cannot | launchd_sim's environment, CoreSimulator's logging: refused (exit 3) |
 | `upgrade` | cannot | a retail device's system is the firmware its overlay lies on, and what it wrote is only valid over that firmware: refused (exit 3) with the way there is, a new device on another firmware (`device create --retail --model ...`) |
 | `io screenshot` | works | `io recordVideo` too |

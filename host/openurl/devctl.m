@@ -82,9 +82,47 @@ static NSDictionary* uiState(void) {
 		@"reduce_motion": axBool("_AXSReduceMotionEnabled") ? @"enabled" : @"disabled" };
 }
 
+#if TARGET_OS_OSX
+// A Mac's (macOS has no Dynamic Type): the appearance as System Settings sets it (SkyLight's SLSSetAppearanceThemeLegacy:
+// every app follows at once), the other three as its Accessibility > Display does (HIServices' _AXInterfaceSet...Enabled)
+static NSDictionary* macUI(NSString* what, NSString* v) {
+	static const char* ax[][3] = { { "increase_contrast", "_AXInterfaceGetIncreaseContrastEnabled", "_AXInterfaceSetIncreaseContrastEnabled" },
+		{ "reduce_transparency", "_AXInterfaceGetReduceTransparencyEnabled", "_AXInterfaceSetReduceTransparencyEnabled" },
+		{ "reduce_motion", "_AXInterfaceGetReduceMotionEnabled", "_AXInterfaceSetReduceMotionEnabled" } };
+	int (*dark)(void) = dlsym(RTLD_DEFAULT, "SLSGetAppearanceThemeLegacy");
+	BOOL on = [v isEqual:@"enabled"] || [v isEqual:@"on"] || [v isEqual:@"1"];
+	if (![v isKindOfClass:NSString.class] || !v.length) {
+	} else if ([what isEqual:@"appearance"]) {
+		void (*set)(int) = dlsym(RTLD_DEFAULT, "SLSSetAppearanceThemeLegacy");
+		if (![v isEqual:@"dark"] && ![v isEqual:@"light"]) return errorOf(@"appearance: light or dark");
+		if (!set) return errorOf(@"no SLSSetAppearanceThemeLegacy");
+		set([v isEqual:@"dark"]);
+	} else if ([what isEqual:@"content_size"]) {
+		return errorOf(@"content_size: macOS has no Dynamic Type");
+	} else {
+		void (*set)(unsigned char) = NULL;
+		for (int i = 0; i < 3; i++)
+			if ([what isEqual:@(ax[i][0])]) set = dlsym(RTLD_DEFAULT, ax[i][2]);
+		if (!set) return errorOf(@"ui: appearance, increase_contrast, reduce_transparency or reduce_motion");
+		if (!on && ![v isEqual:@"disabled"] && ![v isEqual:@"off"] && ![v isEqual:@"0"]) return errorOf(@"%@: enabled or disabled", what);
+		set(on);
+	}
+	NSMutableDictionary* st = [@{ @"ok": @YES, @"appearance": dark && dark() ? @"dark" : @"light" } mutableCopy];
+	for (int i = 0; i < 3; i++) {
+		unsigned char (*get)(void) = dlsym(RTLD_DEFAULT, ax[i][1]);
+		BOOL is = [what isEqual:@(ax[i][0])] && v.length ? on : get && get();
+		st[@(ax[i][0])] = is ? @"enabled" : @"disabled";
+	}
+	return st;
+}
+#endif
+
 static NSDictionary* uiSettings(NSDictionary* q) {
 	NSString* what = q[@"what"];
 	NSString* v = q[@"value"];
+#if TARGET_OS_OSX
+	return macUI(what, v);
+#endif
 	if (![v isKindOfClass:NSString.class] || !v.length) return uiState();
 	// simctl ui's own three go to Apple's CoreSimulatorBridge (set_user_interface_style, set_content_size_category,
 	// set_increase_contrast_enabled: the dictionaries its get_ routines answer, CurrentStyle 1 light / 2 dark,
@@ -278,9 +316,13 @@ static NSDictionary* statusBar(NSDictionary* q) {
 // ---- pasteboard ----
 
 static id generalPasteboard(void) {
+#if TARGET_OS_OSX
+	return NSPasteboard.generalPasteboard; // (its string: stringForType: / setString:forType:, after clearContents)
+#else
 	dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW);
 	Class c = NSClassFromString(@"UIPasteboard");
 	return c ? MSG(id, id, SEL)(c, sel_getUid("generalPasteboard")) : nil;
+#endif
 }
 
 static NSDictionary* pasteboard(NSDictionary* q) {
@@ -290,13 +332,22 @@ static NSDictionary* pasteboard(NSDictionary* q) {
 	if ([act isEqual:@"set"]) {
 		NSString* s = q[@"string"];
 		if (![s isKindOfClass:NSString.class]) return errorOf(@"set: string required");
+#if TARGET_OS_OSX
+		[pb clearContents];
+		[pb setString:s forType:NSPasteboardTypeString];
+#else
 		MSG(void, id, SEL, id)(pb, sel_getUid("setString:"), s);
+#endif
 	} else if (![act isEqual:@"get"] && ![act isEqual:@"count"]) {
 		return errorOf(@"pasteboard: get, set or count");
 	}
 	long n = MSG(long, id, SEL)(pb, sel_getUid("changeCount"));
 	if ([act isEqual:@"count"]) return @{ @"ok": @YES, @"changeCount": @(n) };
+#if TARGET_OS_OSX
+	NSString* s = [act isEqual:@"get"] ? [pb stringForType:NSPasteboardTypeString] : q[@"string"];
+#else
 	NSString* s = [act isEqual:@"get"] ? MSG(id, id, SEL)(pb, sel_getUid("string")) : q[@"string"];
+#endif
 	return @{ @"ok": @YES, @"changeCount": @(n), @"string": s ?: [NSNull null] };
 }
 
@@ -356,9 +407,16 @@ static NSDictionary* offMain(NSDictionary* (^work)(void)) {
 // x86Sim (retail): simctl's time zone, set at once as Settings > General > Date & Time does: Set Automatically off in
 // timed (CoreTime; entitlement com.apple.timed), then tzlinkd points /var/db/timezone/localtime at the zone
 // (libutil's tzlink; com.apple.tzlink.allow) and posts the change. A simulator's comes from its boot's environment.
+// A Mac's link is /etc/localtime, which core points at the zone (its tzlinkd links only to a zone file of root's): here
+// the change is announced, as tzlinkd does.
+#if TARGET_OS_OSX
+#define LOCALTIME "/etc/localtime"
+#else
+#define LOCALTIME "/var/db/timezone/localtime"
+#endif
 static NSString* zoneNow(void) {
 	char b[1024];
-	ssize_t n = readlink("/var/db/timezone/localtime", b, sizeof b - 1);
+	ssize_t n = readlink(LOCALTIME, b, sizeof b - 1);
 	if (n <= 0) return @"";
 	b[n] = 0;
 	const char* z = strstr(b, "zoneinfo/");
@@ -367,6 +425,13 @@ static NSString* zoneNow(void) {
 
 static NSDictionary* timeZone(NSDictionary* q) {
 	NSString* z = q[@"zone"];
+#if TARGET_OS_OSX
+	if ([z isKindOfClass:NSString.class] && z.length) {
+		notify_post("com.apple.system.timezone");
+		notify_post("SignificantTimeChangeNotification");
+		[NSDistributedNotificationCenter.defaultCenter postNotificationName:@"NSSystemTimeZoneDidChangeDistCenterNotification" object:nil userInfo:nil deliverImmediately:YES];
+	}
+#else
 	if ([z isKindOfClass:NSString.class] && z.length) {
 		void (*setAuto)(Boolean) = dlsym(dlopen("/System/Library/PrivateFrameworks/CoreTime.framework/CoreTime", RTLD_NOW), "TMSetAutomaticTimeZoneEnabled");
 		int (*link)(const char*) = dlsym(dlopen("/usr/lib/libutil.dylib", RTLD_NOW), "tzlink");
@@ -375,6 +440,7 @@ static NSDictionary* timeZone(NSDictionary* q) {
 		int e = link(z.UTF8String);
 		if (e) return errorOf(@"timezone %@: tzlink: %s", z, strerror(e));
 	}
+#endif
 	return @{ @"ok": @YES, @"zone": zoneNow() };
 }
 #endif

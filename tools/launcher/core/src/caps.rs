@@ -77,7 +77,6 @@ impl Cap {
 /// Why a retail device cannot do this command or MCP tool of a group it has: None when it can
 fn retail_lacks_command(c: &str) -> Option<&'static str> {
     match c {
-        "trackpad" => Some("not on iDroid's panel link yet"),
         "getenv" => Some("it reads launchd_sim's environment; a real iOS has no launchd_sim"),
         "logverbose" => Some("it is CoreSimulator's own logging; ikernel's: X86SIM_RETAIL_ARGS=\"--log ...\""),
         "xcresulttool" => Some("Apple's xcresulttool is a simulator's program: a booted simulator reads a retail device's result bundles too"),
@@ -91,7 +90,6 @@ pub fn lacks(inst: &Instance, cap: Cap) -> Option<&'static str> {
     let built = |part: &str| crate::retail::guest::built(&inst.dir, part);
     let mac = inst.platform == "macos";
     match cap {
-        Cap::Settings if mac => Some("x86Sim's part for the settings is iOS's; a Mac's were not tried"),
         Cap::Log if mac && built("openurl") => None, // (macOS has its own /usr/bin/log)
         // x86Sim's guest parts (retail::guest): an iPhone's or iPad's root has them all, the other
         // devices' some
@@ -117,7 +115,16 @@ pub fn of(inst: &Instance) -> Vec<&'static str> {
 }
 
 fn refuse(inst: &Instance, what: &str, name: &str, cap: Option<Cap>) -> anyhow::Result<()> {
-    match cap.and_then(|c| lacks(inst, c)).or_else(|| inst.retail.as_ref().and_then(|_| retail_lacks_command(name))) {
+    // (a simulator's iPhone has no trackpad either: SimulatorHID makes one for an iPad)
+    let mac = inst.platform == "macos";
+    let model = |c: &str| match c {
+        "trackpad" if !inst.model_id.starts_with("iPad") => Some("a trackpad is an iPad's"),
+        "push" | "sim_push" if mac => Some("macOS's usernoted takes an app's notification only from a program signed as that app or entitled for its bundle id by name (the simulator's way in does not lift that on a Mac)"),
+        "status_bar" | "statusbar" | "sim_status_bar" if mac => Some("a Mac has a menu bar, not a status bar"),
+        "documents" | "sim_documents" if mac => Some("they are the Files app's storage, and a Mac has no Files app: its user's folders are Finder's"),
+        _ => None,
+    };
+    match cap.and_then(|c| lacks(inst, c)).or_else(|| inst.retail.as_ref().and_then(|_| retail_lacks_command(name).or_else(|| model(name)))) {
         None => Ok(()),
         Some(why) => Err(crate::exit::fail(3, format!("{what}: not on a retail device yet ({}: {why}; docs/RETAIL.md \"Parity\")", inst.name))),
     }
@@ -139,6 +146,8 @@ pub fn of_command(c: &str, a: &[String]) -> Option<Cap> {
         "net" => Cap::Network,
         "inspect" => Cap::WebInspector,
         "motion" | "camera" | "bgtask" | "nfc" | "haptics" | "arkit" | "bluetooth" => Cap::Features,
+        // (the slowed clock is ikernel's on every device, the switches an iPhone's and an iPad's)
+        "features" if matches!(first, "set" | "get") && a.get(1).is_some_and(|f| f == "clock") => Cap::Clock,
         "features" => Cap::Switches,
         "clock" | "catchup" => Cap::Clock,
         "shake" | "rotate" | "orientation" | "memwarn" | "biometric" | "gamepad" | "keyboard" | "appswitcher" | "standby" | "trackpad" => Cap::Simulate,
@@ -201,6 +210,8 @@ mod tests {
         assert_eq!(of_command("log", &v("show --last 5m")), Some(Cap::Log));
         assert_eq!(of_command("type", &v("hello --into id:name")), Some(Cap::Ax));
         assert_eq!(of_command("device", &v("list")), None);
+        assert_eq!(of_command("features", &v("set clock on")), Some(Cap::Clock));
+        assert_eq!(of_command("features", &v("set camera on")), Some(Cap::Switches));
         // (a Watch's, which has the rest of that group not)
         assert_eq!(of_command("gesture", &v("doubletap")), None);
     }
@@ -208,10 +219,10 @@ mod tests {
     /// A retail device has the simulate group, but refuses its commands the panel link cannot do yet, CLI and MCP alike
     #[test]
     fn a_retail_device_refuses_some_of_the_simulate_group() {
-        for c in ["rotate", "orientation", "appswitcher", "keyboard", "memwarn", "shake", "biometric", "gamepad", "standby", "sim_orientation", "sim_keyboard", "sim_memory_warning", "sim_shake", "sim_biometric"] {
+        for c in ["rotate", "orientation", "appswitcher", "keyboard", "memwarn", "shake", "biometric", "gamepad", "standby", "trackpad", "sim_orientation", "sim_keyboard", "sim_memory_warning", "sim_shake", "sim_biometric"] {
             assert_eq!(retail_lacks_command(c), None, "{c}");
         }
-        for c in ["getenv", "logverbose", "trackpad"] {
+        for c in ["getenv", "logverbose"] {
             assert!(retail_lacks_command(c).is_some(), "{c}");
         }
     }
@@ -221,11 +232,16 @@ mod tests {
         let t = crate::dev::testutil::tmp("caps-retail-mac");
         std::fs::write(t.join(crate::retail::MARKER), r#"{"firmware": "MacBookAir10-1_27.3.1_26C91"}"#).unwrap();
         let mac = crate::instance::load(&t);
-        for c in [Cap::Apps, Cap::Spawn, Cap::Log, Cap::Ax] {
+        for c in [Cap::Apps, Cap::Spawn, Cap::Settings, Cap::Log, Cap::Ax] {
             assert_eq!(lacks(&mac, c), None, "{c:?}");
         }
-        for c in [Cap::Settings, Cap::Network, Cap::Debug, Cap::Switches, Cap::Simulate] {
+        for c in [Cap::Network, Cap::Debug, Cap::Switches, Cap::Simulate] {
             assert!(lacks(&mac, c).is_some(), "{c:?}");
+        }
+        // of the settings, what a Mac has not
+        assert!(check_tool("sim_pasteboard", &mac).is_ok() && check_tool("sim_ui", &mac).is_ok());
+        for t in ["sim_push", "sim_status_bar", "sim_documents"] {
+            assert!(check_tool(t, &mac).is_err(), "{t}");
         }
         std::fs::remove_dir_all(t).unwrap();
     }
