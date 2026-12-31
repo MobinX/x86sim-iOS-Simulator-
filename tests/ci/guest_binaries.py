@@ -18,7 +18,8 @@ pull_request run, nothing in another Actions run, else the merge base with origi
 
 A group's source can be a folder of a submodule ("external/idroid:guest/installer", for a binary built from a
 submodule's source): it changed when the folder's tree in the new pin is not the one in the old (from the submodule's
-objects, else from a fetch of that commit).
+objects, else from a fetch of that commit). When a pin's commit cannot be fetched (three tries), whether it changed
+is unknown: a warning says so, and it is not counted as changed.
 
 A deliberate exception (a comment-only source change that leaves the binary as it was, a rebuild of unchanged source
 that fixes an older build) is a line in the pull request's description or a commit message of the change:
@@ -114,7 +115,7 @@ def fetched(module, commit):
     url = git("config", "-f", ".gitmodules", f"submodule.{module}.url").strip()
     url = re.sub(r"^(?:ssh://)?git@github\.com[:/]", "https://github.com/", url)  # (a runner has no key)
     subprocess.run(["git", "init", "-q", "--bare", d.name], check=True)
-    for wait in (2, 5, 0):
+    for wait in (5, 20, 0):
         if subprocess.run(["git", "-C", d.name, "fetch", "-q", "--depth=1", "--filter=blob:none", url, commit]).returncode == 0:
             break
         time.sleep(wait)
@@ -122,25 +123,27 @@ def fetched(module, commit):
 
 
 def folder_tree(module, commit, folder):
-    """the git tree id of `folder` in submodule `module` at `commit`; None when nothing has it"""
+    """the git tree id of `folder` in submodule `module` at `commit`, "" when that commit has no such folder; None when
+    the commit could not be had (not in the checkout, and every fetch of it failed)"""
     here = os.path.join(ROOT, module)
     for repo in (lambda: here, lambda: fetched(module, commit).name):
-        r = subprocess.run(["git", "-C", repo(), "rev-parse", "-q", "--verify", f"{commit}:{folder}"], capture_output=True, text=True)
-        if r.returncode == 0:
-            return r.stdout.strip()
+        rev = lambda r: subprocess.run(["git", "-C", repo(), "rev-parse", "-q", "--verify", r], capture_output=True, text=True)
+        if rev(f"{commit}^{{commit}}").returncode == 0:
+            r = rev(f"{commit}:{folder}")
+            return r.stdout.strip() if r.returncode == 0 else ""
     return None
 
 
 def folder_changed(source, base):
     """whether a submodule folder source ("external/idroid:guest/installer") differs between the base's pin and the
-    working tree's (an unknown tree counts as changed)"""
+    working tree's; None when that is unknown (a pin's commit could not be fetched)"""
     module, folder = source.split(":", 1)
     old = git("ls-tree", base, module).split()
     new = git("ls-files", "-s", module).split()
     if not old or not new or old[2] == new[1]:
         return bool(old) != bool(new)
     a, b = folder_tree(module, old[2], folder), folder_tree(module, new[1], folder)
-    return a is None or a != b
+    return None if a is None or b is None else a != b
 
 
 def groups(config, files, subs=()):
@@ -255,7 +258,15 @@ def main(argv):
     else:
         # the working tree, not HEAD: a local run sees the change before it is committed (CI's tree is HEAD)
         changed = set(git("diff", "--name-only", "--no-renames", base, "--").split())
-        changed |= {s for g in gs for s in g[3] if ":" in s and folder_changed(s, base)}
+        unknown = set()
+        for s in sorted({s for g in gs for s in g[3] if ":" in s}):
+            c = folder_changed(s, base)
+            if c is None:
+                unknown.add(s)
+                warning(None, f"{s}: unknown whether it changed (the submodule's commit could not be fetched, tried "
+                              f"three times), so its binaries were not compared with it: check them by hand if the pin moved")
+            elif c:
+                changed.add(s)
         ok = notes(base)
         for name, build, bins, srcs in gs:
             cb, cs = [b for b in bins if b in changed], [s for s in srcs if s in changed]
@@ -266,7 +277,7 @@ def main(argv):
                 error(stale[0], None, f"{', '.join(cs)} changed, but not {', '.join(stale)}: rebuild with {build} and "
                                       f"commit every platform's binary. If the change cannot alter the binary (a "
                                       f"comment), say so in the pull request: 'Guest-binaries: {name} <why>'")
-            if cb and not cs and srcs and not noted:
+            if cb and not cs and srcs and not noted and not unknown.intersection(srcs):
                 bad += 1
                 error(cb[0], None, f"{', '.join(cb)} changed without any of its sources ({', '.join(srcs)}): commit "
                                    f"the source it was built from, or if this rebuilds unchanged source (an older "
