@@ -325,7 +325,8 @@ impl Ring {
         }
         self.stamp();
         self.take_held();
-        let mm = self.mm.as_ref().unwrap();
+        // (none: the ring was removed during that wait, the device starts again)
+        let mm = self.mm.as_ref()?;
         if &mm[..4] != b"SFBR" {
             return None;
         }
@@ -365,7 +366,8 @@ impl Ring {
         }
         self.stamp();
         self.take_held();
-        let mm = self.mm.as_ref().unwrap();
+        // (none: the ring was removed during that wait, the device starts again)
+        let mm = self.mm.as_ref()?;
         if &mm[..4] != b"SFBR" {
             return None;
         }
@@ -647,6 +649,26 @@ mod tests {
         assert_eq!(got, None);
         assert_eq!(r.latest().map(|f| (f.seq, f.bgra.iter().all(|&b| b == fill(2)))), Some((2, true)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The device starts again, its ring removed, while a reader waits for a frame simfb holds back: no frame, no panic
+    #[test]
+    fn a_ring_removed_during_the_wait_for_a_held_frame() {
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!("x86sim-ring-gone-{}.ring", std::process::id()));
+        let reads: [fn(&mut super::Ring) -> bool; 2] = [|r| r.latest().is_none(), |r| r.latest_with(|_, _| ()).is_none()];
+        for none in reads {
+            let mut w = Writer::new(&path, 8, 4);
+            w.publish();
+            w.a64(super::HELD_AT).store(1, std::sync::atomic::Ordering::Relaxed);
+            let p = path.clone();
+            let restart = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::remove_file(p).unwrap();
+            });
+            assert!(none(&mut super::Ring::new(&path)));
+            restart.join().unwrap();
+        }
     }
 
     /// A writer publishing as fast as it can while readers copy (`latest`) and read in place (`latest_with`, slowly,
