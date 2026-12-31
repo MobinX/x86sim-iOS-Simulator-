@@ -241,7 +241,9 @@ fn read_head(src: impl Read, peer: SocketAddr, local: SocketAddr) -> Option<Req>
     r.into_inner().into_inner().read_exact(&mut tail).ok()?;
     body.extend(tail);
     // the BufReader may hold bytes past the request only for a pipelining client; we answer one request a connection
-    Some(Req { method, path, query, headers, body, peer, local, big: 0, upload: None })
+    // (a small app is a file as a big one is: stream_upload finds it all here)
+    let big = if path.ends_with("/install") && query.contains_key("name") { len } else { 0 };
+    Some(Req { method, path, query, headers, body, peer, local, big, upload: None })
 }
 
 pub(super) fn respond(s: &mut TcpStream, code: u16, ctype: &str, extra: &[(&str, String)], body: &[u8]) {
@@ -2253,6 +2255,14 @@ mod tests {
         let g = srv.grant(&with(&l.token)).unwrap();
         assert_eq!(g.phone.as_deref(), Some("device-a64-x"));
         assert!(!srv.visible(&g, "device-a64-y"));
+    }
+
+    #[test]
+    fn a_small_app_is_a_file_too() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 1));
+        let big = |target: &str| read_head(format!("POST {target} HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc").as_bytes(), at, at).map(|r| (r.big, r.body));
+        assert_eq!(big("/api/phones/x/install?name=a.zip"), Some((3, b"abc".to_vec())));
+        assert_eq!(big("/api/phones/x/install"), Some((0, b"abc".to_vec())));
     }
 
     #[test]

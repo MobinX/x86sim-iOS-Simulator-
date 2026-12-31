@@ -47,7 +47,7 @@ jobs:
             ~/.cargo/registry
             tools/launcher/app/target
           key: web-${{ runner.os }}-${{ hashFiles('tools/launcher/app/Cargo.lock', 'tools/launcher/app/rust-toolchain.toml', 'build/web.sh') }}
-      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libfontconfig1-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cd tools/launcher/app && cargo test --locked
       - run: build/web.sh
   arm64jit-tests:
