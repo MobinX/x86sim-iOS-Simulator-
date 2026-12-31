@@ -302,7 +302,8 @@ impl Hub {
         let did = page.screen.read(cx).did.clone().filter(|d| d.0.elapsed() < Duration::from_secs(4)).map(|d| d.1);
         let tools = device::tools(&page.screen, phone.as_ref(), control, narrow, own, cx);
         let begins = page.screen.read(cx).stage.clone();
-        let stage = h_flex().flex_1().min_h_0().min_w_0().w_full().relative()
+        // (in the browser the ground is the page's own, under the picture: picture.rs)
+        let stage = h_flex().flex_1().min_h_0().min_w_0().w_full().relative().when(cfg!(not(target_family = "wasm")), |d| d.bg(cx.theme().muted))
             .child(canvas(move |b, _, _| begins.set(b.origin.x), |_, _, _, _| ()).absolute().size_full())
             .children(before.map(|p| div().pl_4().child(p)))
             // the tools stand right beside the picture, in the room left for them

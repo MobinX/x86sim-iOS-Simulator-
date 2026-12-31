@@ -1,6 +1,6 @@
 //! What is asked before a device is renamed, copied, erased or removed
 use crate::{Hub, net, ui::*};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, button::{Button, ButtonVariant, ButtonVariants}, h_flex, v_flex, dialog::DialogButtonProps, input::{Input, InputState}};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, button::{Button, ButtonVariant, ButtonVariants}, h_flex, v_flex, dialog::{DialogAction, DialogClose, DialogFooter}, input::{Input, InputState}};
 use gpui_kit::{prelude::*, *};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ fn name(p: Phone, hub: Entity<Hub>, title: String, label: &'static str, was: Str
     let input = cx.new(|cx| InputState::new(window, cx).default_value(was));
     window.open_dialog(cx, move |d, _, _| {
         let (i, h, p) = (input.clone(), hub.clone(), p.clone());
-        d.title(title.clone()).child(field(label, "", Input::new(&input))).button_props(DialogButtonProps::default().ok_text(ok).show_cancel(true)).on_ok(move |_, window, cx| {
+        d.title(title.clone()).child(field(label, "", Input::new(&input))).footer(buttons(ok)).on_ok(move |_, window, cx| {
             let n = i.read(cx).value().trim().to_string();
             if n.is_empty() || (what == "rename" && n == p.name) {
                 return false;
@@ -130,4 +130,9 @@ impl Render for Share {
                     })).when(urls.iter().all(|u| u["kind"] == "local"), |d| d.child(muted("This machine only", cx))))
             }))
     }
+}
+
+/// Cancel, and what the dialog does
+pub fn buttons(ok: &'static str) -> DialogFooter {
+    DialogFooter::new().gap_2().child(DialogClose::new().child(Button::new("cancel").small().outline().label("Cancel"))).child(DialogAction::new().child(Button::new("ok").small().primary().label(ok)))
 }

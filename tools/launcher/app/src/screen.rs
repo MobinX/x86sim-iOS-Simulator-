@@ -59,6 +59,8 @@ pub struct Screen {
     pub ax_boxes: Vec<AxBox>,
     pub ax_at: Option<(f32, f32, bool)>,
     acts: Vec<Act>,
+    /// a two-screen phone drawn in 3D (picture.rs)
+    pub view3d: bool,
     /// the link that let us in has ended
     gone: bool,
     /// what an agent did last, for a few seconds
@@ -76,6 +78,8 @@ pub struct Screen {
     picture: Picture,
     focus: FocusHandle,
     keys: Keys,
+    /// hardware buttons held here
+    pressed: Vec<&'static str>,
     drag: Option<Drag>,
     /// where the picture was last painted
     at: Rc<Cell<Bounds<Pixels>>>,
@@ -102,7 +106,7 @@ impl Screen {
             while let Some((n, mut ev)) = rx.next().await {
                 // frames that waited while the window drew: only the newest is worth showing (each stands alone unencoded)
                 let mut later = vec![];
-                while let (Ev::Packet(_), Ok((m, next))) = (&ev, rx.try_recv()) {
+                while matches!(ev, Ev::Packet(_)) && let Ok((m, next)) = rx.try_recv() {
                     if m == n && matches!(next, Ev::Packet(_)) && cfg!(not(target_family = "wasm")) { ev = next } else { later.push((m, next)) }
                 }
                 if this.update(cx, |s: &mut Screen, cx| { s.take(n, ev, cx); for (m, e) in later { s.take(m, e, cx) } }).is_err() {
@@ -143,7 +147,7 @@ impl Screen {
         }).detach();
         let text = |k: &str, d: &str| host::pref(k).as_str().unwrap_or(d).to_string();
         let stream = Stream { quality: text("quality", "1"), codec: text("codec", "h264"), fps: text("fps", "0") };
-        Screen { small, can_start: false, stream, volume: host::pref("volume").as_f64().unwrap_or(0.8) as f32, sound: Sound::new(), sound_on: false, mic_on: false, recording: None, send_tab: false, pointer: false, ax_live: false, ax_boxes: vec![], ax_at: None, acts: vec![], gone: false, did: None, id, hello: Value::Null, state: Value::Null, size: (0, 0), phone: None, socket: None, n: 0, raw: true, asked: 0, picture: Picture::new(move |s| { let _ = say.unbounded_send(s); }), focus, keys: Keys::default(), drag: None, at: Rc::default(), stage: Rc::default(), room: Rc::default(), scale: Cell::new(1.0), tx }
+        Screen { small, can_start: false, stream, volume: host::pref("volume").as_f64().unwrap_or(0.8) as f32, sound: Sound::new(), sound_on: false, mic_on: false, recording: None, send_tab: false, pointer: false, ax_live: false, ax_boxes: vec![], ax_at: None, acts: vec![], view3d: false, gone: false, did: None, id, hello: Value::Null, state: Value::Null, size: (0, 0), phone: None, socket: None, n: 0, raw: true, asked: 0, picture: Picture::new(move |s| { let _ = say.unbounded_send(s); }), focus, keys: Keys::default(), pressed: vec![], drag: None, at: Rc::default(), stage: Rc::default(), room: Rc::default(), scale: Cell::new(1.0), tx }
     }
 
     pub fn set_phone(&mut self, p: &Phone, cx: &mut Context<Self>) {
@@ -177,7 +181,11 @@ impl Screen {
         self.asked = w;
         self.picture.reset();
         let tx = (self.n, self.tx.clone());
-        self.socket = Socket::open(&format!("/ws/{}?codec={}&w={}&q={}&fps={}{}", net::enc(&self.id), self.stream.codec, w.max(160), self.stream.quality, self.stream.fps, if self.raw && self.stream.codec == "h264" { "&raw=1" } else { "" }), tx);
+        let mut more = if self.raw && self.stream.codec == "h264" { "&raw=1".to_string() } else { String::new() };
+        if !self.small && self.picture.can_3d() {
+            more += &format!("&duo=1&w2={}", (w * 6 / 10).clamp(160, 2048) / 16 * 16);
+        }
+        self.socket = Socket::open(&format!("/ws/{}?codec={}&w={}&q={}&fps={}{}", net::enc(&self.id), self.stream.codec, w.clamp(160, 2048), self.stream.quality, self.stream.fps, more), tx);
     }
 
     fn take(&mut self, n: u64, ev: Ev, cx: &mut Context<Self>) {
@@ -204,6 +212,10 @@ impl Screen {
                 match v["t"].as_str().unwrap_or("") {
                     "hello" => {
                         self.hello = v;
+                        self.view3d = self.hello["model3d"] == true && !self.small && self.picture.can_3d();
+                        if self.view3d {
+                            self.picture.start_3d(self.can_start);
+                        }
                         if self.sound_on {
                             self.send(json!({"t": "audio", "on": true, "codec": Sound::codec()}));
                         }
@@ -222,6 +234,7 @@ impl Screen {
                     "state" => {
                         let was = self.running();
                         self.state = v;
+                        self.picture.state(&self.state);
                         if self.running() && !was {
                             self.send(json!({"t": "key-frame"}));
                         }
@@ -242,6 +255,10 @@ impl Screen {
                 cx.notify();
             }
             Say::Send(v) => self.send(v),
+            Say::Flat => {
+                self.view3d = false;
+                self.connect(self.asked, cx);
+            }
             Say::Slow => {
                 self.raw = false;
                 self.connect(self.asked, cx);
@@ -288,6 +305,10 @@ impl Screen {
             return;
         }
         window.focus(&self.focus, cx);
+        // the 3D view hears the pointer itself
+        if self.view3d {
+            return;
+        }
         if self.mouse() {
             let b = match e.button { MouseButton::Left => 1, MouseButton::Right => 2, _ => 4 };
             self.send(json!({"t": "pointer", "a": "at", "x": p.0, "y": p.1, "b": b}));
@@ -375,6 +396,37 @@ impl Screen {
         }
     }
 
+    /// A hardware button goes down or up; only one held here is let go (a release anywhere in the window is heard)
+    pub fn press(&mut self, name: &'static str, down: bool) {
+        if self.pressed.contains(&name) == down {
+            return;
+        }
+        if down { self.pressed.push(name) } else { self.pressed.retain(|n| *n != name) }
+        self.send(json!({"t": "button", "n": name, "d": down}));
+    }
+
+    /// Folds a two-screen phone to `deg`
+    pub fn hinge(&self, deg: f32) {
+        self.send(json!({"t": "hinge", "deg": deg, "ms": 40}));
+        self.picture.hinge(deg);
+    }
+
+    pub fn pose(&self, key: &str, deg: f32, orientation: &str) {
+        self.send(json!({"t": "hinge", "pose": key}));
+        self.picture.pose(deg, orientation);
+    }
+
+    pub fn reset_view(&self) {
+        self.picture.reset_view();
+    }
+
+    /// A key held by a button on screen (the remote's clickpad)
+    pub fn press_key(&mut self, usage: u32, down: bool) {
+        if let Some(v) = self.keys.set(usage, down) {
+            self.send(v);
+        }
+    }
+
     // ---- this viewer's own: sound, microphone, recording, the stream
 
     pub fn frames(&self) -> u32 {
@@ -456,7 +508,7 @@ impl Screen {
 
     /// Where the picture with its bezel ends, from the stage's left
     pub fn edge(&self) -> Pixels {
-        self.at.get().right() - self.stage.get() + px(BEZEL)
+        if self.view3d { self.at.get().right() - self.stage.get() - px(12.) } else { self.at.get().right() - self.stage.get() + px(BEZEL) }
     }
 
     /// How large the picture is: window pixels a point of the device
@@ -527,7 +579,7 @@ impl Render for Screen {
             .child(
                 canvas(|_, _, _| (), move |room, _, window, cx| {
                     let s = this.read(cx);
-                    let at = s.fit(room);
+                    let at = if s.view3d { room } else { s.fit(room) };
                     if s.at.replace(at) != at {
                         // what stands beside the picture follows it
                         let t = this.clone();
@@ -539,10 +591,10 @@ impl Render for Screen {
                     if !s.small {
                         s.picture.ground(room, ground, window);
                     }
-                    s.picture.paint(at, r, live, window);
                     let b = px(BEZEL);
-                    window.paint_quad(quad(at.dilate(b), Corners::all(r + b), transparent_black(), Edges::all(b), rgb(0x18181b), BorderStyle::Solid));
-                    if dim {
+                    if s.view3d { s.picture.place_3d(at, live) } else { s.picture.paint(at, r, live, window) }
+                    if !s.view3d { window.paint_quad(quad(at.dilate(b), Corners::all(r + b), transparent_black(), Edges::all(b), rgb(0x18181b), BorderStyle::Solid)) }
+                    if dim && !s.view3d {
                         window.paint_quad(quad(at, Corners::all(r), black().opacity(0.55), Edges::default(), transparent_black(), BorderStyle::Solid));
                     }
                     for x in &s.ax_boxes {

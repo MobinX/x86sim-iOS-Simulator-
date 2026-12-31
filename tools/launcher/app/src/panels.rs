@@ -96,7 +96,7 @@ impl Panels {
             let (v, done) = match e { SliderEvent::Change(v) => (v.end(), false), SliderEvent::Release(v) => (v.end(), true) };
             if done || p.hinged.is_none_or(|t| t.elapsed() > Duration::from_millis(40)) {
                 p.hinged = Some(Instant::now());
-                p.screen.read(cx).send(json!({"t": "hinge", "deg": v, "ms": 40}));
+                p.screen.read(cx).hinge(v);
             }
             cx.notify();
         })
@@ -344,7 +344,7 @@ impl Panels {
         let off = !self.screen.read(cx).running();
         let key = |u: u32, i: &str, l: &'static str, cx: &App| {
             let s = self.screen.clone();
-            hold(format!("remote-{l}"), i, l, off, cx, move |d, cx| s.read(cx).send(json!({"t": "key", "u": u, "d": d}))).size_10().border_1().border_color(cx.theme().border)
+            hold(format!("remote-{l}"), i, l, off, cx, move |d, cx| s.update(cx, |s, _| s.press_key(u, d))).size_10().border_1().border_color(cx.theme().border)
         };
         v_flex().gap_1p5().w(px(132.)).items_center()
             .child(key(0x52, "chevron-up", "Up", cx))
@@ -368,9 +368,9 @@ impl Panels {
                 act(format!("pose-{key}"), text(&ps["label"]), "").selected(on).on_click(cx.listener(move |p, _, window, cx| {
                     p.hinged = Some(Instant::now());
                     p.hinge.update(cx, |h, cx| h.set_value(a, window, cx));
-                    p.screen.read(cx).send(json!({"t": "hinge", "pose": key}));
+                    p.screen.read(cx).pose(&key, a, o.as_deref().unwrap_or(""));
                 }))
-            })))
+            })).when(s.view3d, |d| d.child(act("view-reset", "Reset the view", "").on_click(cx.listener(|p, _, _, cx| p.screen.read(cx).reset_view())))))
             .into_any_element()
     }
 

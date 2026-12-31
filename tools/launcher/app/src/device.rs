@@ -2,7 +2,7 @@
 //! viewer's own (sound, video, screenshot), then the rare ones
 use crate::screen::Screen;
 use crate::{Hub, host, net, ui::*};
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, WindowExt, button::Button, dialog::DialogButtonProps, h_flex, input::{Textarea, TextareaState}, menu::{DropdownMenu, PopupMenuItem}, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Selectable, WindowExt, button::Button, h_flex, input::{Textarea, TextareaState}, menu::{DropdownMenu, PopupMenuItem}, v_flex};
 use gpui_kit::{prelude::*, *};
 use serde_json::{Value, json};
 use x86sim_hubapi::Phone;
@@ -39,7 +39,7 @@ fn button((name, i, label, say): Tool, screen: &Entity<Screen>, off: bool, cx: &
     let (s, id) = (screen.clone(), format!("{} {name}", screen.entity_id()));
     match say {
         Some(v) => tool(id, i, label).disabled(off).on_click(move |_, _, cx| s.read(cx).send(v.clone())).into_any_element(),
-        None => hold(id, i, label, off, cx, move |down, cx| s.read(cx).send(json!({"t": "button", "n": name, "d": down}))).into_any_element(),
+        None => hold(id, i, label, off, cx, move |down, cx| s.update(cx, |s, _| s.press(name, down))).into_any_element(),
     }
 }
 
@@ -54,7 +54,7 @@ fn type_dialog(screen: &Entity<Screen>, window: &mut Window, cx: &mut App) {
     let (s, t) = (screen.clone(), cx.new(|cx| TextareaState::new(window, cx).placeholder("US keyboard characters")));
     window.open_dialog(cx, move |d, _, _| {
         let (s, t2) = (s.clone(), t.clone());
-        d.title("Type into the device").child(Textarea::new(&t).h(px(120.))).button_props(DialogButtonProps::default().ok_text("Type it").show_cancel(true)).on_ok(move |_, _, cx| {
+        d.title("Type into the device").child(Textarea::new(&t).h(px(120.))).footer(crate::dialogs::buttons("Type it")).on_ok(move |_, _, cx| {
             let text = t2.read(cx).value().to_string();
             s.update(cx, |s, _| s.type_text(&text));
             true
