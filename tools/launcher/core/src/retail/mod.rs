@@ -23,6 +23,7 @@ pub mod devimage;
 mod uuidtext;
 pub mod guest;
 pub mod install;
+mod models;
 pub mod ipsw;
 pub(crate) mod libav;
 pub mod net;
