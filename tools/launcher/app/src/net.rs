@@ -292,3 +292,25 @@ mod imp {
         }
     }
 }
+
+/// `enc`, undone
+pub fn dec(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i] == b'%').then(|| u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()).flatten() {
+            Some(c) => (out.push(c), i += 3),
+            None => (out.push(b[i]), i += 1),
+        };
+    }
+    String::from_utf8_lossy(&out).into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_in_addresses() {
+        assert_eq!(super::dec(&super::enc("iPhone 17 %é/2")), "iPhone 17 %é/2");
+        assert_eq!(super::dec("a%2"), "a%2");
+    }
+}

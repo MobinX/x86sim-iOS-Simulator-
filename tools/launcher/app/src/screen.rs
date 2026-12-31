@@ -28,6 +28,8 @@ pub struct AxBox {
 #[derive(Clone)]
 pub struct Stream {
     pub quality: String,
+    /// 1: Sharp
+    pub res: String,
     pub codec: String,
     pub fps: String,
 }
@@ -146,7 +148,7 @@ impl Screen {
             cx.notify();
         }).detach();
         let text = |k: &str, d: &str| host::pref(k).as_str().unwrap_or(d).to_string();
-        let stream = Stream { quality: text("quality", "1"), codec: text("codec", "h264"), fps: text("fps", "0") };
+        let stream = Stream { quality: text("quality", "1"), res: text("res", "0"), codec: text("codec", "h264"), fps: text("fps", "0") };
         Screen { small, can_start: false, stream, volume: host::pref("volume").as_f64().unwrap_or(0.8) as f32, sound: Sound::new(), sound_on: false, mic_on: false, recording: None, send_tab: false, pointer: false, ax_live: false, ax_boxes: vec![], ax_at: None, acts: vec![], view3d: false, gone: false, did: None, id, hello: Value::Null, state: Value::Null, size: (0, 0), phone: None, socket: None, n: 0, raw: true, asked: 0, picture: Picture::new(move |s| { let _ = say.unbounded_send(s); }), focus, keys: Keys::default(), pressed: vec![], drag: None, at: Rc::default(), stage: Rc::default(), room: Rc::default(), scale: Cell::new(1.0), tx }
     }
 
@@ -171,9 +173,23 @@ impl Screen {
         }
     }
 
-    /// The stream's width for the room there is: the picture's own pixels, in steps of 16
+    /// The stream's width for the room there is, in steps of 16. Unencoded: the picture's own pixels. Encoded: no wider
+    /// than the quality allows; Sharp: twice the room (H.264 carries colour at half the size), or the device's own width
     fn want(&self) -> u32 {
-        (f32::from(self.at.get().size.width) * self.scale.get()).max(0.0) as u32 / 16 * 16
+        let room = (f32::from(self.at.get().size.width) * self.scale.get()).max(0.0) as u32 / 16 * 16;
+        if room == 0 || self.hello["codec"] == "raw" || cfg!(not(target_family = "wasm")) && self.stream.codec == "h264" {
+            return room;
+        }
+        if self.stream.res == "1" {
+            return self.own_width().map_or(room * 2, |own| own.div_ceil(16) * 16).min(room * 2);
+        }
+        room.min(match self.stream.quality.as_str() { "0" => 544, "2" => 1408, _ => 896 })
+    }
+
+    /// The device's pixels across, as it is held now
+    fn own_width(&self) -> Option<u32> {
+        let [a, b] = self.phone.as_ref()?.screen[..] else { return None };
+        Some(if self.size.0 > self.size.1 || a > b { a.max(b) } else { a.min(b) } as u32)
     }
 
     fn connect(&mut self, w: u32, _: &mut Context<Self>) {
@@ -181,9 +197,14 @@ impl Screen {
         self.asked = w;
         self.picture.reset();
         let tx = (self.n, self.tx.clone());
-        let mut more = if self.raw && self.stream.codec == "h264" { "&raw=1".to_string() } else { String::new() };
+        // (the desktop app decodes no video)
+        let mut more = if cfg!(not(target_family = "wasm")) && self.stream.codec == "h264" { "&raw=only" } else if self.raw && self.stream.codec == "h264" { "&raw=1" } else { "" }.to_string();
         if !self.small && self.picture.can_3d() {
             more += &format!("&duo=1&w2={}", (w * 6 / 10).clamp(160, 2048) / 16 * 16);
+        }
+        // (a hub that encodes on a GPU sends the device's own width instead, to a browser near it)
+        if cfg!(target_family = "wasm") && self.stream.res != "1" && !self.view3d && host::near() && let Some(own) = self.own_width() {
+            more += &format!("&own={own}");
         }
         self.socket = Socket::open(&format!("/ws/{}?codec={}&w={}&q={}&fps={}{}", net::enc(&self.id), self.stream.codec, w.clamp(160, 2048), self.stream.quality, self.stream.fps, more), tx);
     }
@@ -481,9 +502,9 @@ impl Screen {
     }
 
     pub fn set_stream(&mut self, what: &str, v: &str, cx: &mut Context<Self>) {
-        match what { "quality" => self.stream.quality = v.into(), "codec" => self.stream.codec = v.into(), _ => self.stream.fps = v.into() }
+        match what { "quality" => self.stream.quality = v.into(), "res" => self.stream.res = v.into(), "codec" => self.stream.codec = v.into(), _ => self.stream.fps = v.into() }
         host::set_pref(what, v.into());
-        self.connect(self.asked, cx);
+        self.connect(self.want(), cx);
         cx.notify();
     }
 

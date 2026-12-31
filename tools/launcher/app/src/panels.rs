@@ -1023,12 +1023,8 @@ impl Panels {
     }
 
     fn install_picked(&mut self, window: &mut Window, cx: &mut Cx) {
-        let t = host::pick_app(self.path("install"), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let r = t.await;
-            let _ = this.update_in(cx, |_, window, cx| match r { Ok(Some(r)) => toast(r["message"].as_str().unwrap_or("Installed").to_string(), window, cx), Ok(None) => {} Err(e) => failed(e, window, cx) });
-        })
-        .detach();
+        let id = self.id.clone();
+        let _ = self.hub.update(cx, |h, cx| h.pick_app(id, window, cx));
     }
 
     fn advanced(&self, phone: &Phone, cx: &mut Cx) -> AnyElement {
@@ -1115,8 +1111,7 @@ impl Panels {
             .child(kv("Reachable", if up.is_empty() { "This machine only".into() } else { up }, "", cx))
             .child(kv("Links", if n > 0.0 { format!("{n} for this device") } else { "None yet".into() }, "", cx))
             .child(h_flex().child(act("share-new", "Make a link…", "").on_click(cx.listener(move |p, _, window, cx| {
-                let name = p.phone(cx).map(|p| p.name).unwrap_or_default();
-                crate::dialogs::share(id.clone(), name, window, cx)
+                crate::pages::Pages::dialog(crate::pages::Route::Share(Some(id.clone())), "Share", 600., p.hub.clone(), window, cx)
             }))))
             .into_any_element()
     }
@@ -1127,11 +1122,13 @@ impl Panels {
         let s = self.screen.read(cx);
         let (st, mic, can, size, codec) = (s.stream.clone(), s.mic_on, s.sound.can_record(), s.size, text(&s.hello["codec"]));
         let set = |k: &'static str| { let s = self.screen.clone(); move |v: &str, _: &mut Window, cx: &mut App| { let v = v.to_string(); s.update(cx, |s, cx| s.set_stream(k, &v, cx)) } };
-        let (q, c, f) = (set("quality"), set("codec"), set("fps"));
+        let (q, r, c, f) = (set("quality"), set("res"), set("codec"), set("fps"));
         let word = match codec.as_str() { "raw" => "Unencoded", "h264" => "H.264", c => c };
         v_flex().gap_3()
             .child(field("Volume", "Here only", h_flex().gap_3().child(Slider::new(&self.volume).flex_1()).when(control, |d| d.child(act("mic", "Mic", if can { "Your microphone into the device" } else { "Needs HTTPS or localhost" }).icon(icon("mic")).selected(mic).disabled(!can).on_click(cx.listener(|p, _, window, cx| p.screen.update(cx, |s, cx| s.toggle_mic(window, cx))))))))
-            .child(field("Quality", "Of an encoded stream", seg("st-q", &[("0", "Low"), ("1", "Medium"), ("2", "High")], &st.quality, false, q)))
+            // (the desktop app gets the pixels themselves)
+            .when(cfg!(target_family = "wasm"), |d| d.child(field("Quality", "Of an encoded stream", seg("st-q", &[("0", "Low"), ("1", "Medium"), ("2", "High")], &st.quality, false, q)))
+                .child(field("Resolution", "Of an encoded stream · Sharp: twice the size shown, for finer colour", seg("st-r", &[("0", "Auto"), ("1", "Sharp")], &st.res, false, r))))
             .when(cfg!(target_family = "wasm"), |d| d.child(field("Codec", "Auto: unencoded on the hub's own machine, else H.264", seg("st-c", &[("h264", "Auto"), ("jpeg", "JPEG")], &st.codec, false, c))))
             .child(field("Frame rate", "Auto: what the stream takes", seg("st-f", &[("0", "Auto"), ("15", "15"), ("30", "30"), ("60", "60")], &st.fps, false, f)))
             .when(size.0 > 0, |d| d.child(muted(format!("{word} {}×{} · {} fps", size.0, size.1, self.fps.2.round()), cx)))

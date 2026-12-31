@@ -20,13 +20,23 @@ pub fn file_name(what: &str, device: &str, ext: &str) -> String {
     format!("x86Sim {what} {} {}.{ext}", device.replace(['/', '\\'], "-"), imp::stamp())
 }
 
-pub use imp::{Recording, Sound, pick_app, save, save_url};
+pub use imp::*;
+
+/// What the browser tells the app
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub enum Said {
+    /// its address now (what follows #)
+    At(String),
+    /// an app file dropped on the page: where, the file
+    Dropped(f32, f32, Picked),
+}
 
 #[cfg(not(target_family = "wasm"))]
 mod imp {
     use super::*;
     use crate::net;
-    use gpui_kit::{App, PathPromptOptions, Task};
+    use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+    use gpui_kit::{App, ExternalPaths, PathPromptOptions, Task};
     use std::io::Write;
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
@@ -69,14 +79,44 @@ mod imp {
             Ok(format!("Saved {}", f.display()))
         })
     }
-    /// Asks for an app and installs it with `POST path`
-    pub fn pick_app(path: String, cx: &App) -> Task<Result<Option<Value>, String>> {
+    /// An app to install: a file or a folder of this machine, which the hub reads itself
+    pub struct Picked(PathBuf);
+
+    impl Picked {
+        pub fn of(p: &ExternalPaths) -> Option<Picked> {
+            p.paths().first().cloned().map(Picked)
+        }
+        pub fn name(&self) -> String {
+            self.0.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default()
+        }
+    }
+    pub fn pick_app(cx: &App) -> Task<Option<Picked>> {
         let asked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some("Install".into()) });
-        cx.spawn(async move |cx| {
-            let Ok(Ok(Some(p))) = asked.await else { return Ok(None) };
-            let Some(p) = p.first().map(|p| p.display().to_string()) else { return Ok(None) };
-            cx.update(|cx| net::request(path, Some(json!({"path": p})), cx)).await.map(Some)
-        })
+        cx.spawn(async move |_| asked.await.ok()?.ok()??.into_iter().next().map(Picked))
+    }
+    /// Installs `a` with `POST path`
+    pub fn install(path: String, a: Picked, _: UnboundedSender<f64>, cx: &App) -> Task<Result<Value, String>> {
+        net::request(path, Some(json!({"path": a.0})), cx)
+    }
+
+    // the desktop has no address bar, no tab
+    pub fn events() -> UnboundedReceiver<Said> {
+        futures::channel::mpsc::unbounded().1
+    }
+    pub fn hash() -> String {
+        String::new()
+    }
+    pub fn set_hash(_: &str) {}
+    pub fn hidden() -> bool {
+        false
+    }
+    pub fn near() -> bool {
+        true
+    }
+    pub fn reload() {}
+    pub fn sign_in(_: &str) {}
+    pub fn leave_to(url: &str, cx: &App) {
+        cx.open_url(url);
     }
 
     /// The device's sound (16-bit stereo, 48 kHz) to the speakers and the microphone from this machine, through
@@ -188,7 +228,8 @@ mod imp {
 mod imp {
     use super::*;
     use crate::net;
-    use gpui_kit::{App, Task};
+    use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+    use gpui_kit::{App, ExternalPaths, Task};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen(module = "/js/host.js")]
@@ -197,10 +238,18 @@ mod imp {
         fn save_bytes(name: &str, b: &[u8]);
         #[wasm_bindgen(js_name = saveUrl)]
         fn save_href(url: &str, name: &str);
+        #[wasm_bindgen(js_name = backTo)]
+        pub fn back_to(hash: &str);
         #[wasm_bindgen(js_name = newWindow)]
         pub fn new_window(hash: &str);
-        #[wasm_bindgen(catch, js_name = pickAndSend)]
-        async fn pick_and_send(url: &str) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch, js_name = pickFile)]
+        async fn pick_file() -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch, js_name = sendFile)]
+        async fn send_file(url: &str, f: &web_sys::File, part: &Closure<dyn Fn(f64)>) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(js_name = listen)]
+        fn listen(at: &Closure<dyn Fn(String)>, drop: &Closure<dyn Fn(f32, f32, web_sys::File)>);
+        #[wasm_bindgen(js_name = setHash)]
+        pub fn set_hash(hash: &str);
         #[wasm_bindgen(js_name = stamp)]
         fn now() -> String;
         type Audio;
@@ -238,11 +287,65 @@ mod imp {
         save_href(&net::with_token(&path), &name);
         Task::ready(Ok(String::new()))
     }
-    pub fn pick_app(path: String, cx: &App) -> Task<Result<Option<Value>, String>> {
-        cx.spawn(async move |_| match pick_and_send(&net::with_token(&path)).await {
-            Ok(v) => Ok(v.as_string().and_then(|s| serde_json::from_str(&s).ok())),
-            Err(e) => Err(e.as_string().unwrap_or_else(|| format!("{e:?}"))),
+    /// An app to install: the browser's File
+    pub struct Picked(web_sys::File);
+
+    impl Picked {
+        pub fn of(_: &ExternalPaths) -> Option<Picked> {
+            None
+        }
+        pub fn name(&self) -> String {
+            self.0.name()
+        }
+    }
+    pub fn pick_app(cx: &App) -> Task<Option<Picked>> {
+        cx.spawn(async move |_| pick_file().await.ok()?.dyn_into().ok().map(Picked))
+    }
+    /// Sends `a` with `POST path`; `part` hears how far it is
+    pub fn install(path: String, a: Picked, part: UnboundedSender<f64>, cx: &App) -> Task<Result<Value, String>> {
+        cx.spawn(async move |_| {
+            let part = Closure::<dyn Fn(f64)>::new(move |x| { let _ = part.unbounded_send(x); });
+            match send_file(&net::with_token(&path), &a.0, &part).await {
+                Ok(v) => Ok(v.as_string().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()),
+                Err(e) => Err(e.as_string().unwrap_or_else(|| format!("{e:?}"))),
+            }
         })
+    }
+
+    pub fn events() -> UnboundedReceiver<Said> {
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let tx2 = tx.clone();
+        let at = Closure::<dyn Fn(String)>::new(move |h| { let _ = tx.unbounded_send(Said::At(h)); });
+        let drop = Closure::<dyn Fn(f32, f32, web_sys::File)>::new(move |x, y, f| { let _ = tx2.unbounded_send(Said::Dropped(x, y, Picked(f))); });
+        listen(&at, &drop);
+        // (for as long as the page is there)
+        (at.forget(), drop.forget());
+        rx
+    }
+    fn location() -> web_sys::Location {
+        web_sys::window().expect("window").location()
+    }
+    pub fn hash() -> String {
+        location().hash().unwrap_or_default()
+    }
+    pub fn hidden() -> bool {
+        web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
+    }
+    /// The hub is this machine or on its network
+    pub fn near() -> bool {
+        let h = location().hostname().unwrap_or_default();
+        let private = |b: &str| b.split_once('.').and_then(|(n, _)| n.parse::<u8>().ok()).is_some_and(|n| (16..32).contains(&n));
+        h == "localhost" || h == "[::1]" || h.ends_with(".local") || ["127.", "10.", "192.168."].iter().any(|p| h.starts_with(p)) || h.strip_prefix("172.").is_some_and(private)
+    }
+    pub fn reload() {
+        let _ = location().reload();
+    }
+    /// This page again with the owner's token (the hub keeps it in a cookie)
+    pub fn sign_in(token: &str) {
+        let _ = location().set_href(&format!("/?t={}{}", net::enc(token), hash()));
+    }
+    pub fn leave_to(url: &str, _: &App) {
+        let _ = location().set_href(url);
     }
 
     pub struct Sound(Audio, Option<Closure<dyn Fn(Vec<u8>)>>);
@@ -292,6 +395,3 @@ mod imp {
     }
     pub const VIDEO: &str = "webm";
 }
-pub use imp::VIDEO;
-#[cfg(target_family = "wasm")]
-pub use imp::new_window;

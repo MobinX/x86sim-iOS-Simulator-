@@ -94,6 +94,8 @@ pub fn tools(screen: &Entity<Screen>, phone: Option<&Phone>, control: bool, row:
     if !row && !own {
         let id = id.clone();
         mine.push(tool("detach", "picture-in-picture-2", "The screen and its buttons in a window of their own").on_click(cx.listener(move |h, _, window, cx| h.detach(id.clone(), window, cx))).into_any_element());
+    } else if own {
+        mine.push(tool("attach", "picture-in-picture", "Back into the first window").on_click(cx.listener(|h, _, window, cx| h.attach(window, cx))).into_any_element());
     }
     if control {
         mine.push(tool("tab", "arrow-right-to-line", "Tab goes to the device until the screen loses the focus · F6 leaves it").disabled(off).selected(tab).on_click(on(Screen::set_send_tab)).into_any_element());

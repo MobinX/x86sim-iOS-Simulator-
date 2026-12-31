@@ -32,7 +32,7 @@ tungstenite = { version = "0.27", default-features = false, features = ["handsha
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "CssStyleDeclaration", "Location", "Storage", "WebSocket", "BinaryType", "MessageEvent", "Headers", "Request", "RequestInit", "Response", "PointerEvent", "EventTarget", "AddEventListenerOptions"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "CssStyleDeclaration", "Location", "Storage", "WebSocket", "BinaryType", "MessageEvent", "Headers", "Request", "RequestInit", "Response", "PointerEvent", "EventTarget", "AddEventListenerOptions", "Blob", "File"] }
 console_error_panic_hook = "0.1"
 
 [profile.release]

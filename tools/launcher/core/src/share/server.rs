@@ -1456,10 +1456,12 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     let model3d = inst.inner.is_some() && crate::devicemodel::present();
     let both = q.get("duo").map(String::as_str) == Some("1") && model3d;
     let on = |k: &str| q.get(k).is_some_and(|v| v != "0");
+    // (raw=only: the desktop app, which decodes nothing)
+    let only = q.get("raw").is_some_and(|v| v == "only");
     let codec = match q.get("codec").map(String::as_str) {
         Some("jpeg") => Codec::Jpeg,
         // the CPU's H.264 takes up to two cores and 30 ms a frame: a browser here that can show pixels gets them instead
-        _ if on("raw") && local && !both && !video::gpu_encodes() => Codec::Raw,
+        _ if local && (only || on("raw") && !both && !video::gpu_encodes()) => Codec::Raw,
         _ => Codec::H264,
     };
     if codec == Codec::Raw && !on("fps") {

@@ -127,3 +127,17 @@ pub fn hold(id: impl Into<SharedString>, name: &str, label: impl Into<SharedStri
         .when(off, |d| d.opacity(0.5))
         .when(!off, |d| d.on_mouse_down(MouseButton::Left, move |_, _, cx| a(true, cx)).on_mouse_up(MouseButton::Left, move |_, _, cx| b(false, cx)).on_mouse_up_out(MouseButton::Left, move |_, _, cx| c(false, cx)))
 }
+
+fn now() -> f64 {
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// How long ago a time (Unix seconds) was
+pub fn ago(t: f64) -> String {
+    format!("{} ago", span(now() - t))
+}
+
+/// How long a link lasts still
+pub fn left(t: f64) -> String {
+    format!("for {}", span(t - now()))
+}

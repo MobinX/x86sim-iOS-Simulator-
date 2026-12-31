@@ -9,24 +9,35 @@ export function saveBytes(name, b) {
   saveUrl(u, name);
   setTimeout(() => URL.revokeObjectURL(u), 10000);
 }
-// Asks for an app file and posts it; the hub's answer as text, null when nothing was picked
-export function pickAndSend(url) {
-  return new Promise((done, fail) => {
-    const i = document.createElement("input");
-    i.type = "file"; i.accept = ".ipa,.zip";
-    i.oncancel = () => done(null);
-    i.onchange = async () => {
-      const f = i.files[0];
-      if (!f) return done(null);
-      try {
-        const r = await fetch(`${url}${url.includes("?") ? "&" : "?"}name=${encodeURIComponent(f.name)}`, { method: "POST", headers: { "X-X86sim": "1" }, body: f }), t = await r.text();
-        if (r.ok) done(t); else { let m = r.statusText; try { m = JSON.parse(t).error || m; } catch {} fail(m); }
-      } catch (e) { fail(String(e.message || e)); }
-    };
-    i.click();
-  });
+// Asks for an app file; null when none was picked
+export const pickFile = () => new Promise((done) => {
+  const i = document.createElement("input");
+  i.type = "file"; i.accept = ".ipa,.zip";
+  i.oncancel = () => done(null);
+  i.onchange = () => done(i.files[0] || null);
+  i.click();
+});
+// Posts a file, `part` told how far it is (0 to 1); the hub's answer as text
+export const sendFile = (url, f, part) => new Promise((done, fail) => {
+  const x = new XMLHttpRequest();
+  x.open("POST", `${url}${url.includes("?") ? "&" : "?"}name=${encodeURIComponent(f.name)}`);
+  x.setRequestHeader("X-X86sim", "1");
+  x.upload.onprogress = (e) => e.lengthComputable && part(e.loaded / e.total);
+  x.onload = () => { if (x.status < 300) return done(x.responseText); let m = x.statusText; try { m = JSON.parse(x.responseText).error || m; } catch {} fail(m); };
+  x.onerror = () => fail("The hub does not answer");
+  x.send(f);
+});
+// The address: a page of the app is a place to come back to
+export const setHash = (h) => { if ((location.hash || "#/") !== h) history.pushState(null, "", h); };
+// Back, Forward and app files dropped on the page
+export function listen(at, drop) {
+  addEventListener("popstate", () => at(location.hash));
+  addEventListener("dragover", (e) => e.preventDefault());
+  addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) drop(e.clientX, e.clientY, f); });
 }
 export const newWindow = (hash) => window.open(location.pathname + location.search + hash, "_blank", "popup,width=480,height=880");
+// The first window shows `hash`; this one closes
+export function backTo(hash) { try { if (opener && !opener.closed) { opener.location.hash = hash; opener.focus(); } } catch {} window.close(); }
 const canOpus = "AudioDecoder" in window && window.isSecureContext;
 export const audioCodec = () => (canOpus ? "opus" : "pcm");
 // The device's sound, 10 ms packets scheduled ~30 ms ahead; the microphone as 16-bit mono 48 kHz frames

@@ -1,5 +1,5 @@
-//! x86Sim's app, one source for the desktop and the browser: the devices, a device's screen with its buttons and panels.
-//! It talks to the hub (`x86sim serve`) in both; net.rs, picture.rs and host.rs hold what differs.
+//! x86Sim's app, one source for the desktop and the browser: the devices, a device's screen with its buttons and panels,
+//! the hub's pages. It talks to the hub (`x86sim serve`) in both; net.rs, picture.rs and host.rs hold what differs.
 #![recursion_limit = "256"]
 pub mod assets;
 mod device;
@@ -7,21 +7,24 @@ mod dialogs;
 mod host;
 mod input;
 pub mod net;
+mod pages;
 mod panels;
 mod picture;
 mod screen;
 mod ui;
 
 use assets::icon;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, button::{Button, ButtonVariants}, h_flex, menu::{DropdownMenu, PopupMenuItem}, v_flex};
+use futures::StreamExt;
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, button::{Button, ButtonVariants}, h_flex, input::{Input, InputEvent, InputState}, menu::{DropdownMenu, PopupMenuItem}, progress::Progress, v_flex};
 use gpui_kit::{prelude::*, *};
+use pages::{Pages, Route};
 use panels::Panels;
 use screen::{Screen, Told, Wanted};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 use ui::*;
-use x86sim_hubapi::{Me, Phone, PhoneList};
+use x86sim_hubapi::{HubState, Me, Phone, PhoneList};
 
 /// A device that is open: its screen, its panels, the paired device's screen beside it
 struct Page {
@@ -33,15 +36,31 @@ struct Page {
 pub struct Hub {
     pub me: Me,
     pub phones: Vec<Phone>,
+    /// the list was read once
+    pub loaded: bool,
+    /// the owner's: what runs, updates, settings
+    state: Option<HubState>,
     /// the hub doesn't answer: why
     lost: Option<String>,
     page: Option<Page>,
-    /// the device to open once the list is there
-    want: Option<String>,
+    /// the page shown while no device is open
+    pages: Entity<Pages>,
+    /// the device to open once the list has it
+    pub want: Option<String>,
     /// devices in a window of their own
     own: HashMap<String, AnyWindowHandle>,
     /// a phone's window shows the panels in place of the screen
     side: bool,
+    /// a phone's window shows the sidebar in place of the page
+    nav: bool,
+    /// a device in a window of its own
+    alone: bool,
+    /// the first window, where this one's device goes back to
+    first: Option<(WeakEntity<Hub>, AnyWindowHandle)>,
+    /// an app on its way to a device: what is said of it, how far (0 to 1)
+    sent: Option<(String, f64)>,
+    /// the owner's token, asked where a page has none
+    token: Option<Entity<InputState>>,
 }
 
 /// Tells what came of `t`, when it says anything
@@ -58,25 +77,46 @@ fn tell<T>(t: Task<Result<String, String>>, window: &mut Window, cx: &mut Contex
 }
 
 impl Hub {
-    fn new(want: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Hub {
+    fn new(want: Option<String>, alone: bool, window: &mut Window, cx: &mut Context<Self>) -> Hub {
         cx.spawn_in(window, async move |this, cx| {
+            let mut idle = 0;
             loop {
-                let Ok((me, list, hub)) = this.update(cx, |_, cx| (net::request("/api/me".into(), None, cx), net::request("/api/phones".into(), None, cx), net::request("/api/hub/state".into(), None, cx))) else { return };
-                let (me, list, hub) = (me.await, list.await, hub.await);
-                let _ = this.update_in(cx, |h: &mut Hub, window, cx| h.dress(hub.ok(), window, cx));
-                if this.update_in(cx, |h: &mut Hub, window, cx| h.read(me, list, window, cx)).is_err() {
-                    return;
+                // a hidden tab asks every 30 s: each answer is a look at every process of the machine
+                if host::hidden() && idle < 20 {
+                    idle += 1;
+                } else {
+                    idle = 0;
+                    let Ok((me, list, state)) = this.update(cx, |h, cx| (net::request("/api/me".into(), None, cx), net::request("/api/phones".into(), None, cx), net::request(format!("/api/hub/state?after={}", h.state.as_ref().map_or(0, |s| s.n)), None, cx))) else { return };
+                    let (me, list, state) = (me.await, list.await, state.await);
+                    if this.update_in(cx, |h: &mut Hub, window, cx| { h.took_state(state.ok(), window, cx); h.read(me, list, window, cx) }).is_err() {
+                        return;
+                    }
                 }
                 cx.background_executor().timer(Duration::from_millis(1500)).await;
             }
         })
         .detach();
-        Hub { me: Me::default(), phones: vec![], lost: None, page: None, want, own: HashMap::new(), side: false }
+        // the browser: Back and Forward, and app files dropped on the page
+        let mut said = host::events();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(e) = said.next().await {
+                let _ = this.update_in(cx, |h: &mut Hub, window, cx| match e {
+                    host::Said::At(hash) => h.goes_to(&hash, window, cx),
+                    host::Said::Dropped(x, y, app) => h.dropped(point(px(x), px(y)), app, window, cx),
+                });
+            }
+        })
+        .detach();
+        let (me, at) = (cx.weak_entity(), Route::of(&host::hash()));
+        let pages = cx.new(|cx| Pages::new(at, me, window, cx));
+        Hub { me: Me::default(), phones: vec![], loaded: false, state: None, lost: None, page: None, pages, want, own: HashMap::new(), side: false, nav: false, alone, first: None, sent: None, token: None }
     }
 
-    /// Light or dark, as the hub's settings say (or as the system is)
-    fn dress(&mut self, hub: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = match hub.as_ref().and_then(|h| h["hub"]["appearance"].as_str()) {
+    /// The owner's state of the hub: the look, its messages, the first steps
+    fn took_state(&mut self, v: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let s: Option<HubState> = v.and_then(|v| serde_json::from_value(v).ok());
+        // light or dark, as the hub's settings say (or as the system is)
+        let mode = match s.as_ref().map(|s| s.hub.appearance.as_str()) {
             Some("dark") => component::ThemeMode::Dark,
             Some("light") => component::ThemeMode::Light,
             _ => window.appearance().into(),
@@ -86,23 +126,128 @@ impl Hub {
             #[cfg(target_family = "wasm")]
             component::Theme::update(cx, |t| t.font_family = "Inter Variable".into());
         }
+        let Some(s) = s else { return };
+        match &self.state {
+            // another version's hub took over (an update's Restart): its page, not this one
+            Some(was) if was.update.version != s.update.version => host::reload(),
+            Some(_) if !self.alone => for m in &s.messages {
+                toast(m.text.clone(), window, cx);
+            },
+            None if s.setup_needed && !self.alone && self.want.is_none() && self.page.is_none() && host::hash().is_empty() => self.go(Route::Setup, window, cx),
+            _ => {}
+        }
+        self.state = Some(s);
     }
 
     fn read(&mut self, me: Result<Value, String>, list: Result<Value, String>, window: &mut Window, cx: &mut Context<Self>) {
         match (me, list) {
             (Ok(me), Ok(list)) => {
                 self.me = serde_json::from_value(me).unwrap_or_default();
-                self.phones = serde_json::from_value::<PhoneList>(list).unwrap_or_default().phones;
-                self.lost = None;
+                let phones = serde_json::from_value::<PhoneList>(list).unwrap_or_default().phones;
+                // Settings › Open a device when it starts; a link to one device opens it
+                if self.state.as_ref().is_some_and(|s| s.hub.open_on_start) && self.page.is_none() && self.pages.read(cx).at == Route::Devices {
+                    let began = |p: &&Phone| p.state == "starting" && self.phones.iter().any(|o| o.id == p.id && o.state == "off");
+                    self.want = phones.iter().find(began).map(|p| p.id.clone()).or(self.want.take());
+                }
+                if !self.loaded && self.want.is_none() {
+                    self.want = self.me.phone.clone();
+                }
+                (self.phones, self.loaded, self.lost) = (phones, true, None);
             }
-            (Err(e), _) | (_, Err(e)) => self.lost = Some(e),
+            (Err(e), _) | (_, Err(e)) => {
+                if e.starts_with("a token is needed") && self.token.is_none() {
+                    let t = cx.new(|cx| InputState::new(window, cx).placeholder("Owner token").masked(true));
+                    cx.subscribe(&t, |h, _, e: &InputEvent, cx| if let InputEvent::PressEnter { .. } = e { h.sign_in(cx) }).detach();
+                    self.token = Some(t);
+                }
+                self.lost = Some(e)
+            }
         }
-        if let Some(w) = self.want.take_if(|_| !self.phones.is_empty())
-            && let Some(id) = self.phones.iter().find(|p| p.id == w || p.name == w).map(|p| p.id.clone())
+        if let Some(w) = &self.want
+            && let Some(id) = self.phones.iter().find(|p| p.id == *w || p.name == *w).map(|p| p.id.clone())
         {
             self.open(id, window, cx);
         }
         self.follow(window, cx);
+        cx.notify();
+    }
+
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let t = self.token.as_ref().map(|t| t.read(cx).value().trim().to_string()).unwrap_or_default();
+        if !t.is_empty() {
+            host::sign_in(&t);
+        }
+    }
+
+    /// Shows a page (links in a dialog)
+    pub fn go(&mut self, to: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if let Route::Share(_) = to {
+            return Pages::dialog(to, "Share", 600., cx.weak_entity(), window, cx);
+        }
+        (self.page, self.want, self.nav) = (None, None, false);
+        host::set_hash(&to.hash());
+        window.set_window_title(&format!("{} · x86Sim", to.title()));
+        if self.pages.read(cx).at != to {
+            let hub = cx.weak_entity();
+            self.pages = cx.new(|cx| Pages::new(to, hub, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The browser's address changed: Back, Forward, a link
+    fn goes_to(&mut self, hash: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match hash.strip_prefix("#/phone/") {
+            Some(id) => self.open(net::dec(id), window, cx),
+            None => self.go(Route::of(hash), window, cx),
+        }
+    }
+
+    /// An app file dropped at `at`: for the open device, or the one whose row it is
+    pub fn dropped(&mut self, at: Point<Pixels>, app: host::Picked, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match &self.page { Some(p) => Some(p.screen.read(cx).id.clone()), None => self.pages.read(cx).at_row(at) };
+        if let Some(id) = id.filter(|_| self.me.owner) {
+            self.install(id, app, window, cx);
+        }
+    }
+
+    /// Asks for an app and installs it
+    pub fn pick_app(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let t = host::pick_app(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(a) = t.await {
+                let _ = this.update_in(cx, |h, window, cx| h.install(id, a, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn install(&mut self, id: String, app: host::Picked, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(p), what) = (self.phones.iter().find(|p| p.id == id), app.name()) else { return };
+        if p.state != "running" {
+            return failed(format!("Start {} first", p.name), window, cx);
+        }
+        if !["ipa", "zip", "app", "xcarchive"].iter().any(|x| what.to_lowercase().ends_with(&format!(".{x}"))) {
+            return failed(format!("{what} is not an .app, .ipa or .xcarchive"), window, cx);
+        }
+        let line = format!("Installing {what} on {}", p.name);
+        self.sent = Some((line.clone(), 0.0));
+        let (tx, mut parts) = futures::channel::mpsc::unbounded::<f64>();
+        let t = host::install(format!("/api/phones/{}/install", net::enc(&id)), app, tx, cx);
+        cx.spawn(async move |this, cx| {
+            while let Some(x) = parts.next().await {
+                let _ = this.update(cx, |h, cx| { h.sent = h.sent.take().map(|s| (s.0, x)); cx.notify() });
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let r = t.await;
+            let _ = this.update_in(cx, |h, window, cx| {
+                h.sent = None;
+                match r { Ok(r) => toast(r["message"].as_str().unwrap_or("Installed").to_string(), window, cx), Err(e) => failed(e, window, cx) }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -145,19 +290,29 @@ impl Hub {
             }
             self.own.remove(&id);
         }
+        let at = format!("#/phone/{}", net::enc(&id));
+        if let Some(p) = self.phones.iter().find(|p| p.id == id) {
+            window.set_window_title(&format!("{} · x86Sim", p.name));
+        }
         let s = self.screen(id.clone(), false, window, cx);
         // (its buttons show its state)
         cx.observe(&s, |_, _, cx| cx.notify()).detach();
         let (hub, screen) = (cx.weak_entity(), s.clone());
         let panels = cx.new(|cx| Panels::new(id, hub, screen, window, cx));
         self.page = Some(Page { screen: s, panels, peer: None });
-        self.side = false;
+        if !self.alone {
+            host::set_hash(&at);
+        }
+        (self.side, self.nav, self.want) = (false, false, None);
         self.follow(window, cx);
         cx.notify();
     }
 
+    /// The open device closes; the page under it is back
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.page = None;
+        if self.page.take().is_some() && !self.alone {
+            host::set_hash(&self.pages.read(cx).at.hash());
+        }
         cx.notify();
     }
 
@@ -175,13 +330,13 @@ impl Hub {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            let _ = window;
             let (title, wide) = self.phones.iter().find(|p| p.id == id).map(|p| (p.name.clone(), matches!(p.platform.as_str(), "tvos" | "xros" | "macos"))).unwrap_or_default();
-            let (hub, id2) = (cx.entity(), id.clone());
+            let (id2, first) = (id.clone(), (cx.weak_entity(), window.window_handle()));
             let options = window_options(if wide { size(px(1100.), px(680.)) } else { size(px(480.), px(880.)) }, cx);
             let opened = cx.open_window(options, move |window, cx| {
                 window.set_window_title(&title);
-                let own = cx.new(|cx| Own::new(id2, hub, window, cx));
+                let own = cx.new(|cx| Own::new(id2, window, cx));
+                own.read(cx).hub.clone().update(cx, |h, _| h.first = Some(first));
                 cx.new(|cx| root(own, window, cx))
             });
             cx.spawn(async move |this, cx| {
@@ -194,6 +349,17 @@ impl Hub {
             })
             .detach();
         }
+    }
+
+    /// The device goes back into the first window; this one closes
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.page.as_ref().map(|p| p.screen.read(cx).id.clone()) else { return };
+        #[cfg(target_family = "wasm")]
+        host::back_to(&format!("#/phone/{}", net::enc(&id)));
+        if let Some((hub, w)) = self.first.take() {
+            let _ = w.update(cx, |_, window, cx| { window.activate_window(); let _ = hub.update(cx, |h, cx| { h.own.remove(&id); h.open(id, window, cx) }); });
+        }
+        window.remove_window();
     }
 
     /// Asks the hub for something and tells what it answers
@@ -213,16 +379,61 @@ impl Hub {
 
     /// Start, stop, pause, take over ... a device
     pub fn power(&mut self, p: &Phone, what: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let word = match what { "start" => "Starting", "stop" => "Stopping", "pause" => "Paused", "resume" => "Resumed", "take-over" => "Took over", "hand-back" => "Handed back", _ => "Restarting" };
+        let word = match what { "start" => "Starting", "stop" => "Stopping", "pause" => "Paused", "resume" => "Resumed", "take-over" => "Took over", "hand-back" => "Handed back", "park" => "Parked", "unpark" => "Took back", "keep" => "Keeping", "unkeep" => "No longer keeping", _ => "Restarting" };
         self.ask(format!("/api/phones/{}/{what}", net::enc(&p.id)), json!({}), format!("{word} {}", p.name), window, cx);
     }
 
+    /// Asks the hub for an update's next step
+    fn update_step(&self, id: &'static str, name: &'static str, label: String, what: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new(id).small().primary().w_full().icon(icon(name)).label(label).on_click(cx.listener(move |h, _, window, cx| h.ask(format!("/api/hub/update/{what}"), json!({}), if what == "restart" { "Restarting x86Sim…" } else { "" }, window, cx)))
+    }
+
+    /// The pages (the owner's), the devices, what runs
     fn sidebar(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.page.as_ref().map(|p| p.screen.read(cx).id.clone());
+        let at = open.is_none().then(|| self.pages.read(cx).at.clone());
         let t = cx.theme();
-        let (dot_on, dot_off, dim, over) = (t.success, t.border, t.muted_foreground, t.accent);
-        v_flex().when_else(narrow, |d| d.w_full(), |d| d.w(px(224.)).flex_none()).h_full().bg(t.sidebar).border_r_1().border_color(t.border).p_2().gap_1()
-            .child(h_flex().h_8().px_2().font_weight(FontWeight::SEMIBOLD).child("x86Sim"))
+        let (dot_on, dot_off, dim, over, line) = (t.success, t.border, t.muted_foreground, t.accent, t.border);
+        let aot = self.state.as_ref().is_some_and(|s| s.aot.building);
+        let nav = |to: Route, name: &'static str, note: String, cx: &mut Context<Self>| {
+            h_flex().id(to.title()).h_8().px_2().gap_2().flex_none().rounded_md().text_sm().cursor_pointer().when(at.as_ref() == Some(&to), |d| d.bg(over).font_weight(FontWeight::MEDIUM)).hover(|d| d.bg(over))
+                .child(icon(name).small()).child(div().flex_1().child(to.title())).child(muted(note, cx))
+                .on_click(cx.listener(move |h, _, window, cx| {
+                    let to = if let Route::Share(_) = to { Route::Share(h.page.as_ref().map(|p| p.screen.read(cx).id.clone())) } else { to.clone() };
+                    h.go(to, window, cx)
+                }))
+        };
+        let n = self.phones.len();
+        let mut top = vec![nav(Route::Devices, "layout-grid", if n > 0 { n.to_string() } else { String::new() }, cx)];
+        let mut foot = vec![];
+        if self.me.owner {
+            top.push(nav(Route::Develop, "hammer", String::new(), cx));
+            top.push(nav(Route::Versions, "download", String::new(), cx));
+            top.push(nav(Route::Pretranslate, "zap", if aot { "•".into() } else { String::new() }, cx));
+            foot.extend([nav(Route::Share(None), "share-2", String::new(), cx), nav(Route::Setup, "wrench", String::new(), cx), nav(Route::Settings, "settings-2", String::new(), cx)]);
+        }
+        let mut news: Vec<AnyElement> = vec![];
+        if let Some(s) = self.state.as_ref() {
+            let (u, tag) = (&s.update, s.update.release.as_ref().map(|r| r.tag.clone()).unwrap_or_default());
+            match u.phase.as_str() {
+                "available" if u.check => news.push(self.update_step("update", "download", format!("Update to {tag}"), "download", cx).into_any_element()),
+                "downloading" => news.push(v_flex().gap_1().child(muted(format!("Downloading {tag}"), cx)).child(Progress::new("update-bar").small().value(u.progress.unwrap_or(0.0) as f32 * 100.0)).into_any_element()),
+                "ready" => news.push(self.update_step("update", "refresh-cw", format!("Restart for {tag}"), "restart", cx).tooltip("Running devices keep running").into_any_element()),
+                _ => {}
+            }
+            if aot {
+                let p = s.aot.progress.clone().unwrap_or_default();
+                let of = num(&p["chunks_total"]);
+                news.push(muted(if of > 0.0 { format!("Pre-translating · {}%", (num(&p["chunks_done"]) / of * 100.0).round()) } else { "Pre-translating".into() }, cx).into_any_element());
+            }
+            news.push(muted(if s.running > 0 { format!("{} running · {}", s.running, mem(s.memory_mb)) } else { "Nothing running".into() }, cx).into_any_element());
+        } else if !self.me.role.is_empty() {
+            news.push(muted(if self.me.role == "control" { "Watch and drive" } else { "Watch only" }, cx).into_any_element());
+        }
+        v_flex().when_else(narrow, |d| d.w_full(), |d| d.w(px(224.)).flex_none()).h_full().bg(cx.theme().sidebar).border_r_1().border_color(line).p_2().gap_1()
+            .child(h_flex().h_8().px_2().font_weight(FontWeight::SEMIBOLD).child(div().flex_1().child("x86Sim")).when(narrow && self.nav, |d| d.child(tool("nav-close", "x", "Close").on_click(cx.listener(|h, _, _, cx| { h.nav = false; cx.notify() })))))
+            .child(v_flex().gap_0p5().children(top))
+            .child(div().my_1().border_t_1().border_color(line))
             .child(v_flex().id("devices").flex_1().min_h_0().overflow_y_scroll().gap_0p5().children(self.phones.iter().map(|p| {
                 let id = p.id.clone();
                 h_flex().id(SharedString::from(p.id.clone())).h_10().px_2().gap_2().flex_none().rounded_md().cursor_pointer()
@@ -232,28 +443,38 @@ impl Hub {
                     .child(div().size_2().flex_none().rounded_full().bg(if p.live() { dot_on } else { dot_off }))
                     .on_click(cx.listener(move |h, _, window, cx| h.open(id.clone(), window, cx)))
             })))
+            .when(!foot.is_empty(), |d| d.child(div().my_1().border_t_1().border_color(line)).child(v_flex().gap_0p5().children(foot)))
+            .child(v_flex().px_2().pt_1().gap_2().children(news))
             .children(self.lost.clone().map(|e| div().p_2().text_xs().text_color(cx.theme().danger).child(e)))
+    }
+
+    /// Nothing to show yet: the hub doesn't answer, or wants to know who this is
+    fn stranger(&self, cx: &mut Context<Self>) -> AnyElement {
+        let why = self.lost.clone().unwrap_or("Connecting…".into());
+        v_flex().size_full().items_center().justify_center().gap_3().p_8().bg(cx.theme().background)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.token.is_some() { "Sign in" } else { "x86Sim" })).child(muted(why, cx))
+            .children(self.token.as_ref().filter(|_| cfg!(target_family = "wasm")).map(|t| h_flex().gap_2().child(div().w(px(240.)).child(Input::new(t).small())).child(Button::new("sign-in").small().primary().icon(icon("log-in")).label("Sign in").on_click(cx.listener(|h, _, _, cx| h.sign_in(cx))))))
+            .into_any_element()
     }
 
     fn header(&self, p: &Phone, narrow: bool, tight: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (running, off) = (p.state == "running", !p.live() && p.state != "stopping");
-        let b = |id: &'static str, name: &'static str, label: String, about: String| Button::new(id).small().outline().icon(icon(name)).map(|b| if narrow { b.tooltip(label) } else { b.label(label).when(!about.is_empty(), |b| b.tooltip(about)) });
-        let act = |what: &'static str, name: &'static str, label: &str, about: &str, cx: &mut Context<Self>| { let p = p.clone(); b(what, name, label.into(), about.into()).on_click(cx.listener(move |h, _, window, cx| h.power(&p, what, window, cx))) };
+        let b = |main: bool, id: &'static str, name: &'static str, label: String, about: String| Button::new(id).small().icon(icon(name)).map(|b| if main { b.primary() } else { b.outline() }).map(|b| if narrow { b.tooltip(label) } else { b.label(label).when(!about.is_empty(), |b| b.tooltip(about)) });
+        let act = |main: bool, what: &'static str, name: &'static str, label: &str, about: &str, cx: &mut Context<Self>| { let p = p.clone(); b(main, what, name, label.into(), about.into()).on_click(cx.listener(move |h, _, window, cx| h.power(&p, what, window, cx))) };
         let control = self.me.role == "control";
         let pending = p.pair_pending && self.me.phone.is_none();
         let main = if off && !p.installed {
             let p2 = p.clone();
-            let label = match &p.fetch { Some(f) => match (f.phase.as_str(), f.pct) { ("downloading", Some(x)) => format!("Downloading · {}%", x.round()), ("unpacking", _) => "Unpacking…".into(), ("decrypting", _) => "Decrypting…".into(), _ => "Downloading…".into() }, None => format!("Get {}", p.os) };
-            b("get", "download", label, "Download its version to this computer".into()).disabled(p.fetch.is_some()).on_click(cx.listener(move |h, _, window, cx| h.fetch(&p2, window, cx)))
+            let label = p.fetch.as_ref().map_or_else(|| format!("Get {}", p.os), |f| pages::fetching(&json!(f)));
+            b(true, "get", "download", label, "Download its version to this computer".into()).disabled(p.fetch.is_some()).on_click(cx.listener(move |h, _, window, cx| h.fetch(&p2, window, cx)))
         } else if off {
-            act("start", "play", "Start", "", cx).primary()
+            act(true, "start", "play", "Start", "", cx)
         } else {
-            act("stop", "square", "Stop", "Shut this device down; its apps and data are kept", cx).disabled(p.state == "stopping")
+            act(false, "stop", "square", "Stop", "Shut this device down; its apps and data are kept", cx).disabled(p.state == "stopping")
         };
         let again = p.needs_restart || pending;
         let p2 = p.clone();
-        let restart = b("restart", "refresh-cw", if again { "Restart to apply".into() } else { "Restart".into() }, if pending { "Pairing changed since this device started" } else if again { "Settings changed since this device started" } else { "Stop and start again" }.into())
-            .when(again, |b| b.primary())
+        let restart = b(again, "restart", "refresh-cw", if again { "Restart to apply".into() } else { "Restart".into() }, if pending { "Pairing changed since this device started" } else if again { "Settings changed since this device started" } else { "Stop and start again" }.into())
             .on_click(cx.listener(move |h, _, window, cx| if pending { h.ask(format!("/api/phones/{}/pair_apply", net::enc(&p2.id)), json!({}), "Restarting…", window, cx) } else { h.power(&p2, "restart", window, cx) }));
         let (hub, p3, owner) = (cx.entity(), p.clone(), self.me.owner);
         let side = self.side;
@@ -266,9 +487,9 @@ impl Hub {
             .child(div().flex_1())
             .when(control, |d| d
                 .when(running, |d| d
-                    .child(if p.taken_over { act("hand-back", "hand", "Hand back", "Let agents act on it again", cx).primary() } else { act("take-over", "hand", "Take over", "Agents can only look at it until you hand it back", cx) })
+                    .child(if p.taken_over { act(true, "hand-back", "hand", "Hand back", "Let agents act on it again", cx) } else { act(false, "take-over", "hand", "Take over", "Agents can only look at it until you hand it back", cx) })
                     .child(restart)
-                    .child(if p.paused { act("resume", "play", "Resume", "Let it run on where it was", cx) } else { act("pause", "pause", "Pause", "Freeze it: no CPU, its memory kept", cx) }))
+                    .child(if p.paused { act(false, "resume", "play", "Resume", "Let it run on where it was", cx) } else { act(false, "pause", "pause", "Pause", "Freeze it: no CPU, its memory kept", cx) }))
                 .child(main))
             .when(tight, |d| d.child(tool("side", "panel-right", if side && narrow { "Screen" } else { "Panels" }).on_click(cx.listener(|h, _, _, cx| { h.side = !h.side; cx.notify() }))))
             .when(owner, |d| d.child(tool("device-more", "ellipsis", "More").dropdown_menu(move |menu, _, _| {
@@ -315,36 +536,44 @@ impl Hub {
 
 impl Render for Hub {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // a phone's window shows the devices or one of them, its buttons in rows below the screen
+        if self.me.role.is_empty() {
+            return self.stranger(cx);
+        }
+        // a phone's window shows the pages or a device, its buttons in rows below the screen
         let wide = window.viewport_size().width;
         let narrow = wide < px(760.);
         let phone = self.phone(cx).cloned();
+        let (back, line) = (cx.theme().background, cx.theme().border);
         // no ground of its own: in the browser the device's picture lies under the app (picture.rs)
-        h_flex().size_full().items_start().text_color(cx.theme().foreground)
-            .when(!narrow || self.page.is_none(), |d| d.child(self.sidebar(narrow, cx)))
+        h_flex().size_full().relative().items_start().text_color(cx.theme().foreground)
+            .on_drop(cx.listener(|h, p: &ExternalPaths, window, cx| if let Some(a) = host::Picked::of(p) { h.dropped(window.mouse_position(), a, window, cx) }))
+            .when(!narrow || self.nav, |d| d.child(self.sidebar(narrow, cx)))
             .map(|d| match (&self.page, phone) {
+                _ if narrow && self.nav => d,
                 (Some(page), Some(p)) => {
                     let side = (!narrow && wide >= px(1100.)) || self.side;
-                    let panels = side.then(|| div().h_full().when_else(narrow, |d| d.w_full(), |d| d.w(px(352.)).flex_none().border_l_1().border_color(cx.theme().border)).child(page.panels.clone()));
+                    let panels = side.then(|| div().h_full().when_else(narrow, |d| d.w_full(), |d| d.w(px(352.)).flex_none().border_l_1().border_color(line)).child(page.panels.clone()));
                     let stage = (!narrow || !self.side).then(|| self.stage(page, narrow, false, cx));
                     d.child(v_flex().flex_1().min_w_0().h_full().child(self.header(&p, narrow, wide < px(1100.), cx)).child(h_flex().flex_1().min_h_0().w_full().items_start().children(stage.map(|s| div().flex_1().min_w_0().h_full().child(s))).children(panels)))
                 }
-                _ if narrow => d,
-                _ => d.child(v_flex().flex_1().h_full().items_center().justify_center().bg(cx.theme().muted).text_sm().text_color(cx.theme().muted_foreground).child(if self.phones.is_empty() { "No devices" } else { "Pick a device" })),
+                _ => d.child(v_flex().flex_1().min_w_0().h_full()
+                    .when(narrow, |d| d.child(h_flex().h_12().flex_none().px_2().gap_2().bg(back).border_b_1().border_color(line).child(tool("nav", "menu", "Pages and devices").on_click(cx.listener(|h, _, _, cx| { h.nav = true; cx.notify() }))).child(div().font_weight(FontWeight::SEMIBOLD).child("x86Sim"))))
+                    .child(div().flex_1().min_h_0().w_full().child(self.pages.clone()))),
             })
+            .children(self.sent.as_ref().map(|(s, x)| v_flex().absolute().right_4().bottom_4().w(px(280.)).p_3().gap_2().rounded_lg().shadow_md().border_1().border_color(line).bg(back).text_sm().child(div().truncate().child(s.clone())).child(Progress::new("sent").small().map(|p| if *x > 0.0 && *x < 1.0 { p.value(*x as f32 * 100.0) } else { p.loading(true) }))))
+            .into_any_element()
     }
 }
 
-/// A device in a window of its own: its screen, pair and buttons
+/// A device in a window of its own: its screen, pair and buttons. It has a hub of its own (its own list, its own page),
+/// so it lives when the first window closes.
 struct Own {
     hub: Entity<Hub>,
 }
 
 impl Own {
-    /// The window has a hub of its own (its own list, its own page), so it lives when the first window closes
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    fn new(id: String, _from: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Own {
-        let hub = cx.new(|cx| Hub::new(Some(id), window, cx));
+    fn new(id: String, window: &mut Window, cx: &mut Context<Self>) -> Own {
+        let hub = cx.new(|cx| Hub::new(Some(id), true, window, cx));
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         Own { hub }
     }
@@ -354,6 +583,7 @@ impl Render for Own {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stage = self.hub.update(cx, |h, cx| h.page.take().map(|p| { let s = h.stage(&p, false, true, cx); h.page = Some(p); s }));
         div().size_full().text_color(cx.theme().foreground).children(stage)
+            .on_drop(cx.listener(|o, p: &ExternalPaths, window, cx| if let Some(a) = host::Picked::of(p) { o.hub.update(cx, |h, cx| h.dropped(window.mouse_position(), a, window, cx)) }))
     }
 }
 
@@ -382,11 +612,11 @@ pub fn run(app: Application, device: Option<String>, own: bool) {
         }
         cx.open_window(window_options(size(px(1440.), px(900.)), cx), move |window, cx| {
             window.set_window_title("x86Sim");
-            let hub = cx.new(|cx| Hub::new(device.clone(), window, cx));
             if own {
-                let own = cx.new(|cx| Own::new(device.unwrap_or_default(), hub, window, cx));
+                let own = cx.new(|cx| Own::new(device.unwrap_or_default(), window, cx));
                 return cx.new(|cx| root(own, window, cx));
             }
+            let hub = cx.new(|cx| Hub::new(device, false, window, cx));
             cx.new(|cx| root(hub, window, cx))
         })
         .detach_and_log_err(cx);
@@ -398,7 +628,7 @@ pub fn run(app: Application, device: Option<String>, own: bool) {
 pub fn start() {
     console_error_panic_hook::set_once();
     platform::web_init();
-    let at = web_sys::window().and_then(|w| w.location().hash().ok()).unwrap_or_default();
-    let (own, device) = (at.strip_prefix("#/float/").map(String::from), at.strip_prefix("#/phone/").map(String::from));
+    let at = host::hash();
+    let (own, device) = (at.strip_prefix("#/float/").map(net::dec), at.strip_prefix("#/phone/").map(net::dec));
     run(gpui_kit::application().with_assets(assets::Icons), own.clone().or(device), own.is_some());
 }
