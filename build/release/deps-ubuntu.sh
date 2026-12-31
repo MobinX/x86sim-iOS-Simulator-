@@ -71,7 +71,9 @@ if ! command -v clang-$LLVM_VERSION >/dev/null; then
 	. /etc/os-release
 	echo "deb [signed-by=$KEY] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_VERSION main" > /etc/apt/sources.list.d/llvm.list
 	apt-get update -q
-	apt-get install -y -q --no-install-recommends clang-$LLVM_VERSION lldb-$LLVM_VERSION clangd-$LLVM_VERSION lld-$LLVM_VERSION llvm-$LLVM_VERSION-dev libclang-$LLVM_VERSION-dev
+	# (with what they recommend, as llvm.sh does: libclang-rt has the sanitizer headers dyld's sources include)
+	apt-get install -y -q clang-$LLVM_VERSION lldb-$LLVM_VERSION lld-$LLVM_VERSION clangd-$LLVM_VERSION
+	apt-get install -y -q --no-install-recommends lld-$LLVM_VERSION llvm-$LLVM_VERSION-dev libclang-$LLVM_VERSION-dev
 fi
 for t in clang clang++ ld.lld ld64.lld llvm-ar llvm-nm llvm-ranlib llvm-strip llvm-objcopy llvm-config lld; do
 	[ -x /usr/bin/$t-$LLVM_VERSION ] && ln -sfn /usr/bin/$t-$LLVM_VERSION /usr/local/bin/$t
