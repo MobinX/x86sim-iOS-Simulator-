@@ -81,7 +81,7 @@ Devices
                        on a fresh device made from it (x86sim test --from-saved NAME ...); pool up --from NAME
                        (MCP sim_saved)
   fidelity [fast|high] fast: a 3x iPhone drawn at 2x (fewer pixels) + Reduce Transparency and Reduce Motion; high:
-                       native scale, every effect (the scale applies at the next boot)
+                       native scale, every effect (the scale applies at the next boot; a retail device keeps its panel's)
 
 Agents (read the screen as text, act on elements; same core as the MCP server's snapshot / tap / ... tools)
   [--phone NAME] <command>   any command on a device by name / folder / path (default: x86sim.env's X86SIM_DEVICE)
@@ -203,7 +203,8 @@ Display and input
                        at: a place on the screen, 0..1 as shown), a Vision Pro's pointer, a Mac's
                        mouse (B: left, right or middle)
   trackpad on|off      an iPad's trackpad device (Apple's Simulate Trackpad; Settings shows Trackpad). Its gestures
-                       are not simulated (see docs/protocols/SIMHID.md): pinch / pan2 / swipe from an edge instead
+                       are not simulated (see docs/protocols/SIMHID.md): pinch / pan2 / swipe from an edge instead.
+                       A retail iPad's is a mouse (iDroid's link has no trackpad)
   fps [secs]           delivered frames per second
   open [PAGE|DEVICE]   the hub (the GUI: devices, versions, pre-translate, settings, setup, develop) in an app window;
                        starts it when it is not running. PAGE: versions, aot, settings, setup, develop. open URL (a

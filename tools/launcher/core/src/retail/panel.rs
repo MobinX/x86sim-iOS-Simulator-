@@ -11,6 +11,7 @@
 //! - a Mac has a mouse instead of a touchscreen: "pointer" and "wheel" become its pointer ('IDPT', absolute) and wheel
 //!   ('IDCR'), a finger presses its left button. macOS draws the cursor on a layer of its own, which the frames leave
 //!   out: its picture ('IDCB') and place ('IDCP') become `cursor_file`, for the viewer's own pointer to look like it;
+//! - an iPad's "pointer" and "trackpad on" attach a mouse ('IDMD'), which the pointer then moves and clicks as a Mac's;
 //! - a Vision Pro has eyes and hands: a finger is a look at that place, then a pinch ([`gaze`]).
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -35,6 +36,7 @@ const TOUCH: u32 = magic(b"IDTC");
 const TRACKPAD: u32 = magic(b"IDTP");
 const BUTTON: u32 = magic(b"IDKY");
 const KEYBOARD: u32 = magic(b"IDKB");
+const MOUSE_DEVICE: u32 = magic(b"IDMD");
 const KEY: u32 = magic(b"IDKK");
 const GAMEPAD: u32 = magic(b"IDGD");
 const GAMEPAD_STATE: u32 = magic(b"IDGP");
@@ -133,6 +135,11 @@ pub struct Link {
     builtin: bool,
     /// a Mac: its screen in points
     mouse: Option<(f32, f32)>,
+    /// an iPad: its screen in points, for the mouse a pointer command attaches (mouse slot 0), as Apple's simulator adds
+    /// one for pointer capture; touches stay touches
+    pad_mouse: Option<(f32, f32)>,
+    /// that mouse is attached
+    pad_mouse_on: Arc<AtomicBool>,
     pointer: Arc<Mutex<Pointer>>,
     /// the game controller's values once a command attached it, in the order of host/indigohid's ([`PAD`]) and its sticks:
     /// left x y, right x y
@@ -190,6 +197,26 @@ impl Link {
         std::thread::spawn(move || gaze(&link, &rx));
         self.gaze = Some(tx);
         self
+    }
+
+    /// An iPad's: a mouse for the pointer commands, on the screen of `points`
+    pub fn with_pad_mouse(self, points: (f32, f32)) -> Link {
+        Link { pad_mouse: Some(points), ..self }
+    }
+
+    /// An iPad's mouse on slot 0 attached (a USB Magic Mouse: three buttons, both wheels) or gone; iPadOS shows its
+    /// pointer once one is there, and takes a moment to match a new one
+    fn pad_mouse_attach(&self, on: bool) {
+        if self.pad_mouse_on.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if !on {
+            *self.pointer.lock().unwrap() = Pointer::default();
+        }
+        self.device(MOUSE_DEVICE, on.then_some((0x0269, 1 | 8 | 3 << 8 | 1 << 5 | 1 << 6, *b"8f5d2f2e-0001-4000-8000-78383673696d", "x86Sim Mouse")));
+        if on {
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     /// Connect Hardware Keyboard (`hwkb`): attached or not now, and kept for the next boot
@@ -279,25 +306,29 @@ impl Link {
         self.words(&[BUTTON, page, usage, down as u32, 0]);
     }
 
-    /// The hardware keyboard on slot 0: attached (a USB keyboard, as a Mac's in Apple's simulator) or gone
-    pub fn keyboard(&self, on: bool) {
+    /// A keyboard or mouse on slot 0 ('IDKB', 'IDMD'): an Apple device of this product, flags, UUID and name
+    /// (hostlink.h DeviceInfo), or gone (None)
+    fn device(&self, kind: u32, dev: Option<(u32, u32, [u8; 36], &str)>) {
         let mut b = Vec::with_capacity(188);
-        for w in [KEYBOARD, 0] {
+        for w in [kind, 0] {
             b.extend_from_slice(&w.to_le_bytes());
         }
         let mut info = [0u8; 180];
-        if on {
-            // vendor Apple, product Magic Keyboard (USB), flags present | USB
+        if let Some((product, flags, uuid, name)) = dev {
             info[..4].copy_from_slice(&0x05acu32.to_le_bytes());
-            info[4..8].copy_from_slice(&0x029cu32.to_le_bytes());
-            info[8..12].copy_from_slice(&(1u32 | 8).to_le_bytes());
-            let uuid = b"8f5d2f2e-0000-4000-8000-78383673696d";
-            info[12..12 + uuid.len()].copy_from_slice(uuid);
-            let name = b"x86Sim Keyboard";
-            info[52..52 + name.len()].copy_from_slice(name);
+            info[4..8].copy_from_slice(&product.to_le_bytes());
+            info[8..12].copy_from_slice(&flags.to_le_bytes());
+            info[12..48].copy_from_slice(&uuid);
+            info[52..52 + name.len()].copy_from_slice(name.as_bytes());
         }
         b.extend_from_slice(&info);
         self.send(&b);
+    }
+
+    /// The hardware keyboard on slot 0: attached (a USB keyboard, as a Mac's in Apple's simulator) or gone
+    pub fn keyboard(&self, on: bool) {
+        // Magic Keyboard (USB), flags present | USB
+        self.device(KEYBOARD, on.then_some((0x029c, 1 | 8, *b"8f5d2f2e-0000-4000-8000-78383673696d", "x86Sim Keyboard")));
         self.kb.store(on, Ordering::SeqCst);
     }
 
@@ -731,9 +762,21 @@ pub fn command(link: &Link, line: &str) -> Result<(), String> {
         }
         // the Digital Crown: positive towards the bottom, on the link up
         "crown" => link.words(&[WHEEL, (-f(w.next()).ok_or("crown: DELTA")?).to_bits(), 0, 0, 0]),
-        c @ ("pointer" | "wheel") => match link.mouse {
-            Some(points) => mouse_command(link, points, line)?,
-            None => return Err(format!("{c}: not supported on a retail device")),
+        c @ ("pointer" | "wheel") => match (link.mouse, link.pad_mouse) {
+            (Some(points), _) => mouse_command(link, points, line)?,
+            // an iPad: "remove" takes the mouse away, as on a simulator
+            (None, Some(_)) if line.split_whitespace().nth(1) == Some("remove") => link.pad_mouse_attach(false),
+            (None, Some(points)) => {
+                link.pad_mouse_attach(true);
+                mouse_command(link, points, line)?
+            }
+            _ => return Err(format!("{c}: not supported on a retail device")),
+        },
+        // an iPad's pointing device (a simulator's Simulate Trackpad): iDroid's link has a mouse, not a trackpad
+        "trackpad" => match (link.pad_mouse, w.next()) {
+            (Some(_), Some(v @ ("on" | "off"))) => link.pad_mouse_attach(v == "on"),
+            (Some(_), _) => return Err("trackpad: on or off".into()),
+            _ => return Err("trackpad: an iPad's".into()),
         },
         // the device orientation, as host/indigohid's: a name or 1..6, Rotate Left / Right from the current one (the same
         // tables), printed by `orientation` from <data>/orientation, which this writes as indigohid does. The link's
@@ -978,6 +1021,36 @@ mod tests {
         assert_eq!(u32::from_le_bytes(db[0..4].try_into().unwrap()), DEBUG_ATTACH);
         assert_eq!(u32::from_le_bytes(db[4..8].try_into().unwrap()), 42);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// An iPad's mouse: attached at the first pointer command or by `trackpad on`, away with `pointer remove` or
+    /// `trackpad off`; a finger stays a touch
+    #[test]
+    fn an_ipads_mouse() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let link = Link::new(false, None, PathBuf::new()).with_pad_mouse((820.0, 1180.0));
+        *link.w.lock().unwrap() = Some(a);
+        let mut next = |len: usize| {
+            let mut buf = vec![0u8; len];
+            b.read_exact(&mut buf).unwrap();
+            let w = |i: usize| u32::from_le_bytes(buf[i * 4..i * 4 + 4].try_into().unwrap());
+            (w(0), w(1), if len == 188 { w(4) } else { w(2) })
+        };
+        command(&link, "touch down 0.5 0.5").unwrap();
+        assert_eq!(next(20), (TOUCH, 0, 0));
+        command(&link, "pointer at 0.25 0.75").unwrap();
+        assert_eq!(next(188), (MOUSE_DEVICE, 0, 1 | 8 | 3 << 8 | 1 << 5 | 1 << 6), "attached first");
+        assert_eq!(next(20), (POINTER, 0, 1));
+        command(&link, "pointer click").unwrap();
+        assert_eq!((next(20).1, next(20).1), (1, 0), "a click, nothing attached again");
+        command(&link, "pointer remove").unwrap();
+        assert_eq!(next(188), (MOUSE_DEVICE, 0, 0));
+        command(&link, "trackpad on").unwrap();
+        assert_eq!(next(188).2 & 1, 1);
+        command(&link, "trackpad off").unwrap();
+        assert_eq!(next(188).2, 0);
+        assert!(command(&link, "trackpad").is_err());
+        assert!(command(&Link::default(), "trackpad on").is_err(), "an iPhone has none");
     }
 
     /// A Mac's mouse: absolute samples with the buttons held, the wheel at the pointer in the page's direction, a finger
