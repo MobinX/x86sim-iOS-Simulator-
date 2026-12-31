@@ -401,19 +401,24 @@ impl Ring {
         self.latest()
     }
 
-    /// Blocks until seq differs from `seq`, the ring is recreated, or `timeout` passes.
+    /// Blocks until seq differs from `seq`, the ring is made or recreated, or `timeout` passes.
     pub fn wait(&mut self, seq: u64, timeout: Duration) -> u64 {
         let now = Instant::now();
         // (a timeout past what Instant can hold: as long as it can, not a panic)
         let end = now.checked_add(timeout).unwrap_or_else(|| now + Duration::from_secs(86400 * 365));
         loop {
             let cur = self.seq();
-            if cur != seq || self.mm.is_none() {
+            if cur != seq {
                 return cur;
             }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return cur;
+            }
+            // no ring (yet): a device that is off
+            if self.mm.is_none() {
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+                continue;
             }
             let v2 = self.mm.as_ref().is_some_and(|m| u32_at(m, 4) >= 2);
             if !v2 || !self.futex_wait(cur, left.min(Duration::from_secs(1))) {
@@ -511,6 +516,14 @@ pub fn parse_dump(b: &[u8]) -> Option<Frame> {
 #[cfg(test)]
 mod tests {
     use super::Frame;
+
+    /// Without a ring (a device that is off) a wait waits: a viewer's loop must not spin on it
+    #[test]
+    fn wait_without_a_ring_waits() {
+        let (t, d) = (std::time::Instant::now(), std::time::Duration::from_millis(120));
+        assert_eq!(super::Ring::new(std::path::Path::new("/nonexistent/x.ring")).wait(0, d), 0);
+        assert!(t.elapsed() >= d);
+    }
 
     /// The header as the module doc and simfb.c lay it out
     #[test]
