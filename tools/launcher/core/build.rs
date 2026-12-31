@@ -1,4 +1,4 @@
-//! The hub's page (src/share/dist, built by build/web.sh): a table of every file in it, embedded with include_bytes!,
+//! The hub's page (src/share/dist, built by build/web.sh; empty until then): a table of every file in it, embedded with include_bytes!,
 //! for share/server.rs to serve (`$OUT_DIR/web_files.rs`). And the version this build is (X86SIM_GIT_VERSION): the
 //! release tag it is on or follows, from git (`git describe --tags`: 0.12.9, or 0.12.9-24-ga0a94e08 past it, with
 //! -dirty for uncommitted changes); without git, the crate's version.

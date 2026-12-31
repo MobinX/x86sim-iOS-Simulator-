@@ -1,5 +1,5 @@
 // The skinned model, its UsdPreviewSurface materials (base colour, metallic, roughness, occlusion, a normal map, opacity,
-// clearcoat) lit by a photo studio around the camera, as ../web/js/duo3d.js draws it
+// clearcoat) lit by a photo studio around the camera, as ../../js/duo3d.js draws it
 struct Frame {
     rot: mat3x3f,
     centre: vec4f,

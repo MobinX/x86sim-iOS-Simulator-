@@ -262,11 +262,11 @@ impl Pages {
         i
     }
 
-    fn typed(&self, k: &str, cx: &App) -> String {
+    pub fn typed(&self, k: &str, cx: &App) -> String {
         self.inputs.get(k).map(|i| i.read(cx).value().trim().to_string()).unwrap_or_default()
     }
 
-    fn fill(&mut self, k: &str, v: &str, window: &mut Window, cx: &mut Cx) {
+    pub fn fill(&mut self, k: &str, v: &str, window: &mut Window, cx: &mut Cx) {
         if let Some(i) = self.inputs.get(k) {
             i.update(cx, |i, cx| i.set_value(v.to_string(), window, cx));
         }

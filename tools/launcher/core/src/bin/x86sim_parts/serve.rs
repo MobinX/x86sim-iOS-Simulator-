@@ -98,10 +98,10 @@ pub fn main(args: Vec<String>) {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    // x86sim open: the hub in an app window (share/app.rs), started first when it is not running; the app menu entry
+    // x86sim open: the hub in the desktop app or a browser (share/app.rs), started first when it is not running; the app menu entry
     // (install-desktop / uninstall-desktop: AppRun's commands)
     if args.first().map(String::as_str) == Some("open") {
-        let what = args.get(1).map(String::as_str).unwrap_or("");
+        let what = args[1..].iter().map(String::as_str).find(|a| *a != "--browser").unwrap_or("");
         let route = match what {
             "" | "devices" | "home" => String::new(),
             "versions" | "ios" => "versions".into(),
@@ -116,7 +116,7 @@ pub fn main(args: Vec<String>) {
                 }
             },
         };
-        match share::app::open(&route) {
+        match share::app::open(&route, args.iter().any(|a| a == "--browser")) {
             Ok(m) => println!("x86sim: {m}"),
             Err(e) => {
                 eprintln!("x86sim open: {e:#}");

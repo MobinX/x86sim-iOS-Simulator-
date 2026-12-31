@@ -5,12 +5,12 @@
 #   execs $PREFIX/bin/darlingserver, darlingserver overlays $PREFIX/libexec/darling) and installed with DESTDIR into
 #   $OUT/destdir. The setup wizard's privileged step copies it to /opt/x86sim/darling-<version> (root-owned, bin/darling
 #   setuid) and points the /opt/x86sim/darling symlink at it.
-#   JOBS (default nproc), STEPS (default "darling arm64jit arm64host mtlvk launcher retail vrooom dscbuilder")
+#   JOBS (default nproc), STEPS (default "darling arm64jit arm64host mtlvk app launcher retail vrooom dscbuilder")
 set -e
 X=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$(mkdir -p "${OUT:-$X/build/release/out}" && cd "${OUT:-$X/build/release/out}" && pwd)
 JOBS=${JOBS:-$(nproc)}
-STEPS=${STEPS:-darling arm64jit arm64host mtlvk launcher retail vrooom dscbuilder}
+STEPS=${STEPS:-darling arm64jit arm64host mtlvk app launcher retail vrooom dscbuilder}
 PREFIX=/opt/x86sim/darling
 DB=$OUT/dbuild
 DEST=$OUT/destdir
@@ -69,6 +69,12 @@ arm64host)
 mtlvk)
 	step "mtlvk"
 	(cd "$X/linux/mtlvk" && CARGO_TARGET_DIR=$OUT/cargo-mtlvk cargo build --release --locked -q)
+	;;
+app)
+	# the app for the browser (embedded in the launcher) and for the desktop
+	step "app"
+	CARGO_TARGET_DIR=$OUT/cargo-app/web "$X/build/web.sh"
+	(cd "$X/tools/launcher/app" && CARGO_TARGET_DIR=$OUT/cargo-app cargo build --release --locked -q)
 	;;
 launcher)
 	step "launcher"

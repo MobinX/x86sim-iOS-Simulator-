@@ -13,12 +13,14 @@ mod pages;
 mod panels;
 mod picture;
 mod screen;
+#[cfg(test)]
+mod tests;
 mod ui;
 
 use assets::icon;
 use futures::StreamExt;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, button::{Button, ButtonVariants}, h_flex, input::{Input, InputEvent, InputState}, menu::{DropdownMenu, PopupMenuItem}, progress::Progress, v_flex};
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{base::TestSupportExt, prelude::*, *};
 use pages::{Pages, Route};
 use panels::Panels;
 use screen::{Screen, Told, Wanted};
@@ -47,6 +49,8 @@ pub struct Hub {
     page: Option<Page>,
     /// the page shown while no device is open
     pages: Entity<Pages>,
+    /// opened without an address: a new machine sees the setup first
+    first_steps: bool,
     /// the device to open once the list has it
     pub want: Option<String>,
     /// devices in a window of their own
@@ -79,7 +83,7 @@ fn tell<T>(t: Task<Result<String, String>>, window: &mut Window, cx: &mut Contex
 }
 
 impl Hub {
-    fn new(want: Option<String>, alone: bool, window: &mut Window, cx: &mut Context<Self>) -> Hub {
+    fn new(at: &str, alone: bool, window: &mut Window, cx: &mut Context<Self>) -> Hub {
         cx.spawn_in(window, async move |this, cx| {
             let mut idle = 0;
             loop {
@@ -109,9 +113,10 @@ impl Hub {
             }
         })
         .detach();
-        let (me, at) = (cx.weak_entity(), Route::of(&host::hash()));
+        let (me, want) = (cx.weak_entity(), at.strip_prefix("#/phone/").map(net::dec));
+        let (first, at) = (matches!(at, "" | "#/"), Route::of(at));
         let pages = cx.new(|cx| Pages::new(at, me, window, cx));
-        Hub { me: Me::default(), phones: vec![], loaded: false, state: None, lost: None, page: None, pages, want, own: HashMap::new(), side: false, nav: false, alone, first: None, sent: None, token: None }
+        Hub { me: Me::default(), phones: vec![], loaded: false, state: None, lost: None, page: None, pages, first_steps: first, want, own: HashMap::new(), side: false, nav: false, alone, first: None, sent: None, token: None }
     }
 
     /// The owner's state of the hub: the look, its messages, the first steps
@@ -135,7 +140,7 @@ impl Hub {
             Some(_) if !self.alone => for m in &s.messages {
                 toast(m.text.clone(), window, cx);
             },
-            None if s.setup_needed && !self.alone && self.want.is_none() && self.page.is_none() && host::hash().is_empty() => self.go(Route::Setup, window, cx),
+            None if s.setup_needed && self.first_steps && self.page.is_none() => self.go(Route::Setup, window, cx),
             _ => {}
         }
         self.state = Some(s);
@@ -327,8 +332,10 @@ impl Hub {
     pub fn detach(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
         {
-            let _ = (window, cx);
-            host::new_window(&format!("#/float/{}", net::enc(&id)));
+            let _ = window;
+            if host::new_window(&format!("#/float/{}", net::enc(&id))) {
+                self.close(cx);
+            }
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -403,7 +410,7 @@ impl Hub {
                 .on_click(cx.listener(move |h, _, window, cx| {
                     let to = if let Route::Share(_) = to { Route::Share(h.page.as_ref().map(|p| p.screen.read(cx).id.clone())) } else { to.clone() };
                     h.go(to, window, cx)
-                }))
+                })).test_support()
         };
         let n = self.phones.len();
         let mut top = vec![nav(Route::Devices, "layout-grid", if n > 0 { n.to_string() } else { String::new() }, cx)];
@@ -575,7 +582,7 @@ struct Own {
 
 impl Own {
     fn new(id: String, window: &mut Window, cx: &mut Context<Self>) -> Own {
-        let hub = cx.new(|cx| Hub::new(Some(id), true, window, cx));
+        let hub = cx.new(|cx| Hub::new(&format!("#/phone/{}", net::enc(&id)), true, window, cx));
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         Own { hub }
     }
@@ -603,8 +610,8 @@ fn window_options(size: Size<Pixels>, cx: &App) -> WindowOptions {
     }
 }
 
-/// `own`: the device alone in its window (the browser's `#/float/`)
-pub fn run(app: Application, device: Option<String>, own: bool) {
+/// `at`: where it opens, as the browser's address has it: a page, `#/phone/ID`, `#/float/ID` (the device alone)
+pub fn run(app: Application, at: String) {
     app.run(move |cx| {
         gpui_kit::init(cx);
         #[cfg(target_family = "wasm")]
@@ -614,11 +621,11 @@ pub fn run(app: Application, device: Option<String>, own: bool) {
         }
         cx.open_window(window_options(size(px(1440.), px(900.)), cx), move |window, cx| {
             window.set_window_title("x86Sim");
-            if own {
-                let own = cx.new(|cx| Own::new(device.unwrap_or_default(), window, cx));
+            if let Some(id) = at.strip_prefix("#/float/") {
+                let own = cx.new(|cx| Own::new(net::dec(id), window, cx));
                 return cx.new(|cx| root(own, window, cx));
             }
-            let hub = cx.new(|cx| Hub::new(device, false, window, cx));
+            let hub = cx.new(|cx| Hub::new(&at, false, window, cx));
             cx.new(|cx| root(hub, window, cx))
         })
         .detach_and_log_err(cx);
@@ -630,7 +637,5 @@ pub fn run(app: Application, device: Option<String>, own: bool) {
 pub fn start() {
     console_error_panic_hook::set_once();
     platform::web_init();
-    let at = host::hash();
-    let (own, device) = (at.strip_prefix("#/float/").map(net::dec), at.strip_prefix("#/phone/").map(net::dec));
-    run(gpui_kit::application().with_assets(assets::Icons), own.clone().or(device), own.is_some());
+    run(gpui_kit::application().with_assets(assets::Icons), host::hash());
 }

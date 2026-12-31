@@ -1,4 +1,4 @@
-//! The iPhone Duo in 3D on the desktop (the browser's: ../web/js/duo3d.js, the same model, camera and gestures): Apple's
+//! The iPhone Duo in 3D on the desktop (the browser's: ../js/duo3d.js, the same model, camera and gestures): Apple's
 //! own model from the hub (/devicemodel/duo: Xcode's, from the person's own Xcode.xip; core devicemodel.rs), folded about
 //! its hinge, its two screens the phone's live pictures. gpu.rs draws it on a thread of its own.
 //!

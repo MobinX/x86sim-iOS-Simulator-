@@ -206,9 +206,11 @@ Display and input
                        are not simulated (see docs/protocols/SIMHID.md): pinch / pan2 / swipe from an edge instead.
                        A retail iPad's is a mouse (iDroid's link has no trackpad)
   fps [secs]           delivered frames per second
-  open [PAGE|DEVICE]   the hub (the GUI: devices, versions, pre-translate, settings, setup, develop) in an app window;
-                       starts it when it is not running. PAGE: versions, aot, settings, setup, develop. open URL (a
-                       scheme:...): the URL on the device, answering with the screen
+  open [PAGE|DEVICE] [--browser]
+                       the app (devices, versions, pre-translate, settings, setup, develop); starts the hub when it
+                       is not running. --browser: in a browser instead of the desktop app. PAGE: versions, aot,
+                       settings, setup, develop. open URL (a scheme:...): the URL on the device, answering with the
+                       screen
   serve [--bg] [--listen ADDR] [--tailscale|--funnel] [--cloudflared] [--ttl 2h] [--open]
                        every device in a browser: dashboard, live screen (H.264 / JPEG), touch, keys, paste, buttons;
                        --tailscale: HTTPS on your tailnet, --funnel / --cloudflared: a public HTTPS URL (token links)

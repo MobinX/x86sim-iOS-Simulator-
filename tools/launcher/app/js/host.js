@@ -35,7 +35,7 @@ export function listen(at, drop) {
   addEventListener("dragover", (e) => e.preventDefault());
   addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) drop(e.clientX, e.clientY, f); });
 }
-export const newWindow = (hash) => window.open(location.pathname + location.search + hash, "_blank", "popup,width=480,height=880");
+export const newWindow = (hash) => !!window.open(location.pathname + location.search + hash, "_blank", "popup,width=480,height=880");
 // The first window shows `hash`; this one closes
 export function backTo(hash) { try { if (opener && !opener.closed) { opener.location.hash = hash; opener.focus(); } } catch {} window.close(); }
 const canOpus = "AudioDecoder" in window && window.isSecureContext;

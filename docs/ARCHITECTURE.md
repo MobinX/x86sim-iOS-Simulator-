@@ -301,7 +301,7 @@ holding-tank child). launchd_sim's log is in the prefix at
 
 The launcher (`tools/launcher`, `core/src/sim.rs` and `instance.rs`) runs `x86sim ctl boot` with `A64_KEEP=1`, the phone's
 `A64_DPREFIX` and `X86SIM_METAL`, finds a phone's processes by exact checks (its prefix's darlingserver and its
-descendants) and stops it in its own process (`boot::stop`). Its window is the hub page (`x86sim open`). A kept boot
+descendants) and stops it in its own process (`boot::stop`). Its window is the app's (`x86sim open`). A kept boot
 has no time limit and lives as long as its phone. When the phone's launchd_sim ends with no stop, Darling's
 darlingserver still holds the container and its scope, so the boot stops them itself and records why in
 `<state>/boot-ended` (the pool boots such a free member again).
@@ -662,7 +662,7 @@ copies it from the user's Xcode.xip into `~/.local/share/x86sim/devicemodels` (`
 `core/src/devicemodel.rs` reads it with its own minimal USD reader (`devicemodel/usd.rs`: the .usdz package, binary
 crate layers, and only the composition the model uses) into one skinned mesh; the model's animation (1.5
 degrees a frame from flat to closed) gives the pose for a hinge angle. The hub's page draws it with WebGL2
-(`web/js/duo3d.js`) with the two live screens as textures. Without the model the page shows the Duo flat, the screen in use: the
+(`duo3d.rs`, `js/duo3d.js`) with the two live screens as textures. Without the model the page shows the Duo flat, the screen in use: the
 server's hello says whether it has the model (`model3d`), so the page neither fetches it nor asks for both screens.
 
 ## The hub and its tools
@@ -678,19 +678,19 @@ each device's frame ring as H.264 (or JPEG; to a browser on the same machine the
 `server.rs` has the device routes and the access rules (tokens, the owner, this machine's browser), `device.rs` the
 device page's panels, `devicehub.rs` Expo's device hub's routes for the phones (tools made for Apple's simulators,
 such as T3 Code's Device panel: [protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md)), `hub/` what the page manages on the machine (devices, versions, pre-translation with its
-automatic runs, settings and self-update, setup, the toolchain, pools, the Apple Account sign-in), `app.rs` the app
-window (`x86sim open`). `servesim.rs` answers serve-sim's helper routes (stream, input) from the same streams
+automatic runs, settings and self-update, setup, the toolchain, pools, the Apple Account sign-in), `app.rs` opens the
+app (`x86sim open`). `servesim.rs` answers serve-sim's helper routes (stream, input) from the same streams
 and input, for viewers built on serve-sim (T3 Code's Device panel). What an agent's tools do on a phone (`acts.rs`)
 goes through a file beside the phone's frame ring to each viewer's socket as `{"t": "act"}` messages, and the page
-draws it over the picture; the first viewer makes the file, and without one nothing is written. The page is `tools/launcher/web`: Rust (Dioxus 0.7) compiled to WebAssembly, with the API's
-types shared with the server through `tools/launcher/web/hubapi`, DioxusLabs' headless components where the CSP allows
-them, and Tailwind's standalone binary for the CSS (Tailwind's default palette and sizes, no theme of our own).
-`build/web.sh` (cargo, wasm-bindgen, Tailwind; both tools
-pinned, Tailwind by checksum) builds it into `core/src/share/dist`, which is committed and embedded by `core/build.rs`,
-so building the server needs no wasm toolchain and nothing needs Node; CI checks the committed build matches its
-source. The page runs under a strict CSP (`script-src 'self' 'wasm-unsafe-eval'`, no inline code). The device
-screen's hot path (`web/js/engine.js`: socket, WebCodecs decoder, canvas, input), the watch-pair view, the mic and the
-Duo's 3D view are plain JS modules the Rust page constructs, outside its renders. See
+draws it over the picture; the first viewer makes the file, and without one nothing is written. The GUI is one
+app, `tools/launcher/app` (Rust, GPUI Kit), built twice: `x86sim-app` for the desktop, which `x86sim open` starts, and
+WebAssembly for any browser, which the hub serves as its page. Both use only the hub's API (its types: `tools/launcher/hubapi`)
+and a device's socket; `net.rs`, `host.rs` and `picture.rs` hold what differs. The desktop app asks for the frames
+unencoded (`raw=only`) and draws them as images in its window; in the browser a canvas of its own under the app's
+(`js/video.js`: WebCodecs or the pixels) shows them, so a frame never passes through the app. The iPhone Duo is drawn in 3D
+by `duo3d.rs` (wgpu, on a thread of its own) and `js/duo3d.js` (WebGL 2). `build/web.sh` (cargo, wasm-bindgen; no Node)
+builds the page into `core/src/share/dist`, which `core/build.rs` embeds. It is not committed (15 MB, 5 MB compressed): a
+hub built without it says so. The page runs under a strict CSP (`script-src 'self' 'wasm-unsafe-eval'`, no inline code). See
 [USAGE.md](reference/USAGE.md#the-hub). The Apple Account sign-in (`core/src/account.rs`, `x86sim account`, Settings › Apple
 Account) downloads Xcode.xip for the SDK, the device types and the Duo's model; see
 [BUILDING-APPS.md](reference/BUILDING-APPS.md#apple-account).

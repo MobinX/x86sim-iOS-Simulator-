@@ -2,7 +2,7 @@
 use gpui_kit::{AssetSource, Result, SharedString, component::Icon};
 use std::borrow::Cow;
 
-#[path = "../../web/src/icons.rs"]
+#[path = "icons.rs"]
 mod table;
 
 pub struct Icons;

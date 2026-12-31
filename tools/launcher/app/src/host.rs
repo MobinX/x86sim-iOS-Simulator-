@@ -103,9 +103,6 @@ mod imp {
     pub fn events() -> UnboundedReceiver<Said> {
         futures::channel::mpsc::unbounded().1
     }
-    pub fn hash() -> String {
-        String::new()
-    }
     pub fn set_hash(_: &str) {}
     pub fn hidden() -> bool {
         false
@@ -241,7 +238,7 @@ mod imp {
         #[wasm_bindgen(js_name = backTo)]
         pub fn back_to(hash: &str);
         #[wasm_bindgen(js_name = newWindow)]
-        pub fn new_window(hash: &str);
+        pub fn new_window(hash: &str) -> bool;
         #[wasm_bindgen(catch, js_name = pickFile)]
         async fn pick_file() -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch, js_name = sendFile)]
