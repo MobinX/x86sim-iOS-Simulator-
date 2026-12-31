@@ -474,6 +474,32 @@ fn build_shared_cache(runtime_root: &Path, stage: &Path, builder: &Path, on_disk
     Ok(())
 }
 
+/// Downloads an asset's archive to `to`, resuming what an earlier try left there, and checks its size and Apple's
+/// measurement of it: what is at `to` afterwards is Apple's file, and one that is not is removed. `run` runs curl and
+/// says whether it succeeded.
+pub(crate) fn download_asset(a: &serde_json::Value, to: &Path, run: &mut dyn FnMut(Command) -> Result<bool>) -> Result<()> {
+    let size = a["_DownloadSize"].as_u64().context("no _DownloadSize")?;
+    let sum = crate::checksum::Sum::of_asset(a)?;
+    let url = url(a);
+    let have = || std::fs::metadata(to).map(|m| m.len()).unwrap_or(0);
+    if have() > size {
+        std::fs::remove_file(to)?;
+    }
+    if have() != size {
+        let mut c = Command::new("curl");
+        c.args(["-fL", "--retry", "3", "-C", "-", "-o"]).arg(to).arg(&url);
+        if !run(c)? {
+            bail!("download failed: {url}\nthe part downloaded is kept in {}: run it again to resume", to.display());
+        }
+    }
+    let got = have();
+    if got != size {
+        let _ = std::fs::remove_file(to);
+        bail!("{url}: size mismatch, got {got} bytes, expected {size} (removed: run it again)");
+    }
+    sum.check(to)
+}
+
 /// Downloads, decrypts and unpacks a runtime into runtimes/<platform>-<version>-<build>-arm64/ (RuntimeRoot)
 pub fn fetch(build: &str) -> Result<PathBuf> {
     let (version, a, key) = asset(build)?;
@@ -489,38 +515,12 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
     let dl = dst.join("download");
     std::fs::create_dir_all(&dl)?;
     let aar = dl.join("runtime.aar");
-    let url = url(&a);
-    let size = a["_DownloadSize"].as_u64().context("no _DownloadSize")?;
-    println!("{name} {version} ({build}): {:.1} GB from {url}", size as f64 / 1e9);
-    let have = || std::fs::metadata(&aar).map(|m| m.len()).unwrap_or(0);
-    if have() != size {
-        run(Command::new("curl").args(["-f", "-C", "-", "-o"]).arg(&aar).arg(&url))?;
-    }
-    if have() != size {
-        bail!("size mismatch");
-    }
-    // Apple's measurement of the download (SHA-1): not yet checked which bytes Apple measures, so only a warning
-    if a["_MeasurementAlgorithm"] == "SHA-1" {
-        if let Some(want) = a["_Measurement"].as_str().and_then(|m| base64::engine::general_purpose::STANDARD.decode(m).ok()) {
-            use sha1::Digest;
-            let mut h = sha1::Sha1::new();
-            let mut f = std::fs::File::open(&aar)?;
-            let mut buf = vec![0u8; 1 << 24];
-            loop {
-                let n = std::io::Read::read(&mut f, &mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                h.update(&buf[..n]);
-            }
-            if h.finalize()[..] != want[..] {
-                eprintln!("runtime-fetch: WARNING: SHA-1 of the download differs from Apple's _Measurement");
-            }
-        }
-    }
+    println!("{name} {version} ({build}): {:.1} GB from {}", a["_DownloadSize"].as_u64().unwrap_or(0) as f64 / 1e9, url(&a));
+    let decryption_key = a["ArchiveDecryptionKey"].as_str().context("no ArchiveDecryptionKey")?;
+    download_asset(&a, &aar, &mut |mut c| Ok(c.status().context("curl")?.success()))?;
     let out = dst.join("decrypted");
     std::fs::create_dir_all(&out)?;
-    run(Command::new("ipsw").args(["fw", "aea"]).arg(&aar).args(["-b", a["ArchiveDecryptionKey"].as_str().unwrap_or("")]).arg("-o").arg(&out))?;
+    run(Command::new("ipsw").args(["fw", "aea"]).arg(&aar).args(["-b", decryption_key]).arg("-o").arg(&out))?;
     // the decrypted AEA is an Apple Archive holding AssetData/Restore/<n>.dmg
     for e in std::fs::read_dir(&out)?.flatten() {
         let p = e.path();
@@ -578,6 +578,35 @@ mod tests {
         assert_eq!(super::link_target(p, "/System/Library/F"), std::path::Path::new("../../System/Library/F"));
         assert_eq!(super::link_target("L/RuntimeRoot/x", "/y"), std::path::Path::new("y"));
         assert_eq!(super::link_target(p, "libSystem.dylib"), std::path::Path::new("libSystem.dylib"));
+    }
+
+    /// #1152: a download with the right size and other bytes was a warning, and stayed for the next fetch to use
+    #[test]
+    fn a_download_that_is_not_apples_is_refused_and_removed() {
+        let dir = std::env::temp_dir().join(format!("x86sim-asset-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("runtime.aar");
+        // SHA-256 of "abc"
+        let a = serde_json::json!({"_DownloadSize": 3, "_Measurement-SHA256": "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="});
+        let get = |body: &'static str| {
+            let mut runs = 0;
+            let r = super::download_asset(&a, &to, &mut |_| {
+                runs += 1;
+                std::fs::write(&to, body)?;
+                Ok(true)
+            });
+            (r.is_ok(), runs, to.exists())
+        };
+        assert_eq!(get("abd"), (false, 1, false), "other bytes");
+        // left by an earlier try, whole but wrong: refused without a download, then fetched afresh
+        std::fs::write(&to, "abd").unwrap();
+        assert_eq!(get("abc"), (false, 0, false));
+        assert_eq!(get("abc"), (true, 1, true));
+        assert_eq!(get("abd"), (true, 0, true), "the checked file is used again");
+        // no checksum from Apple: nothing is downloaded
+        let none = serde_json::json!({"_DownloadSize": 3});
+        assert!(super::download_asset(&none, &to, &mut |_| panic!("downloaded")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

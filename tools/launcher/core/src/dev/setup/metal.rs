@@ -250,33 +250,16 @@ pub fn install(build: Option<&str>, say: Say) -> Result<i32> {
         .find(|a| a["Build"].as_str() == Some(build))
         .cloned()
         .with_context(|| format!("gdmf has no Metal toolchain for build {build}"))?;
-    let url = crate::runtimefetch::url(&asset);
     let size = asset["_DownloadSize"].as_u64().context("no _DownloadSize in Metal toolchain asset")?;
     let key = asset["ArchiveDecryptionKey"].as_str().context("no ArchiveDecryptionKey in Metal toolchain asset")?;
 
     let aar = partial_download(&root, build);
     std::fs::create_dir_all(aar.parent().unwrap())?;
-    let have = || std::fs::metadata(&aar).map(|m| m.len()).unwrap_or(0);
-    if have() > size {
-        let _ = std::fs::remove_file(&aar);
+    match std::fs::metadata(&aar).map(|m| m.len()).unwrap_or(0) {
+        0 => say(&format!("== metal: download {build} ({:.0} MB)", size as f64 / 1e6)),
+        n => say(&format!("== metal: download {build} ({:.0} MB, {:.0} MB of it here)", size as f64 / 1e6, n as f64 / 1e6)),
     }
-    if have() == 0 {
-        say(&format!("== metal: download {build} ({:.0} MB)", size as f64 / 1e6));
-    } else {
-        say(&format!("== metal: download {build} ({:.0} MB, resuming at {:.0} MB)", size as f64 / 1e6, have() as f64 / 1e6));
-    }
-    if have() != size {
-        let mut c = Command::new("curl");
-        c.args(["-fL", "--retry", "3", "-C", "-", "-o"]).arg(&aar).arg(&url);
-        if stream(c, say)? != 0 {
-            bail!("download failed: {url}\nthe part downloaded is kept in {}: run x86sim dev setup metal again to resume", aar.display());
-        }
-    }
-    if have() != size {
-        let got = have();
-        let _ = std::fs::remove_file(&aar);
-        bail!("Metal toolchain size mismatch: got {got}, expected {size} (deleted; run x86sim dev setup metal again)");
-    }
+    crate::runtimefetch::download_asset(&asset, &aar, &mut |c| Ok(stream(c, say)? == 0))?;
 
     say("== metal: unpack");
     let tmp = tempdir(&root, &format!(".{name}.unpack"))?;
