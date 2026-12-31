@@ -46,6 +46,7 @@ pub mod ax;
 /// cancelling a call under way (MCP notifications/cancelled)
 pub mod cachefw;
 pub mod cancel;
+pub mod checksum;
 pub mod axact;
 /// Accessibility Inspector: properties, element at a point, accessibility actions; the audit
 pub mod axaudit;

@@ -17,9 +17,6 @@
 /third_party/
 # build outputs
 target/
-# the hub's page (build/web.sh)
-/tools/launcher/core/src/share/dist/
-/tools/launcher/core/src/share/dist.new/
 __pycache__/
 *.pyc
 *.dylib

@@ -1,4 +1,0 @@
-html,body{margin:0;height:100%;overflow:hidden}
-/* a two-screen phone in 3D (duo3d.js) */
-canvas.duo3d { display: block; touch-action: none; cursor: pointer; }
-.duoshadow { position: absolute; pointer-events: none; border-radius: 50%; background: radial-gradient(closest-side, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.18) 55%, transparent); }

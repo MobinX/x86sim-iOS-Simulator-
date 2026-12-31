@@ -1,18 +1,18 @@
 //! `x86sim open` (and the app menu entry, and the AppImage with no command): the hub (x86sim serve, started when it is
-//! not running) in the desktop app (tools/launcher/app, beside this program), a window of its own.
+//! not running) in an app window of its own.
 //!
-//! Without the app, where it can't start (no GPU driver it can use) and with --browser: the same app in a browser. Best in
-//! a Chromium-family browser's app window (`--app=URL`) with a profile of its own: no tabs, no address bar, and the browser
-//! keeps no shortcut of its own there, so Ctrl+W, Ctrl+T, Ctrl+N, F5, F11 and the like reach the device's screen (measured
-//! with xdotool, tests/hub-latency/keys.sh; in a normal tab Ctrl+T and Ctrl+W stay the browser's). Keys the desktop itself
-//! takes (Super, the compositor's bindings) stay the desktop's. Else in the default browser (xdg-open).
+//! The window is a Chromium-family browser's app window (`--app=URL`) with a profile of its own: no tabs, no address bar,
+//! and the browser keeps no shortcut of its own there, so Ctrl+W, Ctrl+T, Ctrl+N, F5, F11 and the like reach the
+//! device's screen (measured with xdotool, tests/hub-latency/keys.sh; in a normal tab Ctrl+T and Ctrl+W stay the
+//! browser's). Keys the desktop itself takes (Super, the compositor's bindings) stay the desktop's, as they did for
+//! the old egui window. Without a Chromium-family browser the page opens in the default browser (xdg-open).
 //!
-//! X86SIM_BROWSER names the browser to use (a path or a command name), and that a browser is wanted.
+//! X86SIM_BROWSER names the browser to use (a path or a command name).
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 /// Browsers whose `--app` window gives the page every key (in this order)
-const CHROMIUMS: [&str; 8] = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable", "vivaldi-stable"];
+const CHROMIUMS: [&str; 9] = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable", "vivaldi-stable", "helium-browser"];
 
 fn on_path(cmd: &str) -> Option<PathBuf> {
     if cmd.contains('/') {
@@ -29,7 +29,7 @@ pub fn browser() -> Option<PathBuf> {
     CHROMIUMS.iter().find_map(|c| on_path(c))
 }
 
-/// The address of a route's page: "" (devices), "versions", "aot", "settings", "setup", "develop", or a device
+/// The page's address for a route: "" (devices), "versions", "aot", "settings", "setup", "develop", or a device
 fn url(st: &super::State, route: &str) -> String {
     // a server that wants a token even here (--require-token): the control link
     let base = if st.require_token { super::share_urls(st, super::Role::Control, None).into_iter().find(|(k, _, _)| k == "local").map(|(_, _, u)| u).unwrap_or(st.local_url.clone()) } else { st.local_url.clone() };
@@ -37,49 +37,13 @@ fn url(st: &super::State, route: &str) -> String {
     if route.is_empty() { base } else { format!("{base}#/{route}") }
 }
 
-/// The desktop app: beside this program, a checkout's in its own target directory
-fn desktop() -> Option<PathBuf> {
-    let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    [here.join("x86sim-app"), here.join("../../app/target/release/x86sim-app")].into_iter().find(|p| p.is_file())
-}
-
-/// Starts the desktop app on `url`; false when it ended at once (it found no GPU driver or no display)
-fn open_desktop(app: &std::path::Path, url: &str) -> Result<bool> {
-    let (page, route) = url.split_once('#').unwrap_or((url, ""));
-    let (hub, token) = page.split_once("?t=").unwrap_or((page, ""));
-    let mut c = std::process::Command::new(app);
-    // (the token not on the command line, where every user of this machine could read it)
-    c.args(["--hub", hub.trim_end_matches('/')]).env("X86SIM_HUB_TOKEN", token);
-    if !route.is_empty() {
-        c.arg(format!("#{route}"));
-    }
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    own_session(&mut c);
-    let mut child = c.spawn().with_context(|| format!("starting {}", app.display()))?;
-    for _ in 0..15 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Some(end) = child.try_wait()? {
-            return Ok(end.success());
-        }
-    }
-    Ok(true)
-}
-
-/// Starts the hub when it is not running, then opens `route` in the desktop app or a browser; returns what it opened
-pub fn open(route: &str, browser_wanted: bool) -> Result<String> {
+/// Starts the hub when it is not running, then opens `route` in the app window; returns what it opened
+pub fn open(route: &str) -> Result<String> {
     let st = match super::status() {
         Some(st) => st,
         None => super::start(&super::Options::default()).context("starting the hub (x86sim serve)")?,
     };
     let u = url(&st, route);
-    let display = ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
-    let named = std::env::var_os("X86SIM_BROWSER").is_some_and(|b| !b.is_empty());
-    if let Some(app) = desktop().filter(|_| display && !browser_wanted && !named) {
-        if open_desktop(&app, &u)? {
-            return Ok("opened the app".into());
-        }
-        eprintln!("x86sim: the desktop app can't run here: a browser instead ({} says why)", app.display());
-    }
     let profile = data_dir().join("app-window");
     let _ = std::fs::create_dir_all(&profile);
     if let Some(b) = browser() {
@@ -101,7 +65,7 @@ pub fn open(route: &str, browser_wanted: bool) -> Result<String> {
 }
 
 /// Its own session, so the window outlives this command (and the terminal it ran in)
-fn own_session(c: &mut std::process::Command) {
+fn detach(c: &mut std::process::Command) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     unsafe {
         c.pre_exec(|| {
@@ -109,10 +73,6 @@ fn own_session(c: &mut std::process::Command) {
             Ok(())
         });
     }
-}
-
-fn detach(c: &mut std::process::Command) -> std::io::Result<()> {
-    own_session(c);
     let mut child = c.spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();

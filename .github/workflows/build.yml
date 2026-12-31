@@ -74,13 +74,6 @@ jobs:
         with:
           path: build/release/out/parts/mtlvk
           key: ${{ steps.keys.outputs.mtlvk }}
-      - name: Cached app
-        id: app
-        if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
-        with:
-          path: build/release/out/parts/app
-          key: ${{ steps.keys.outputs.app }}
       - name: Cached launcher
         id: launcher
         if: ${{ !inputs.fresh }}
@@ -118,7 +111,6 @@ jobs:
           HIT_darling: ${{ steps.darling.outputs.cache-hit }}
           HIT_arm64jit: ${{ steps.arm64jit.outputs.cache-hit }}
           HIT_mtlvk: ${{ steps.mtlvk.outputs.cache-hit }}
-          HIT_app: ${{ steps.app.outputs.cache-hit }}
           HIT_launcher: ${{ steps.launcher.outputs.cache-hit }}
           HIT_retail: ${{ steps.retail.outputs.cache-hit }}
           HIT_vrooom: ${{ steps.vrooom.outputs.cache-hit }}
@@ -127,13 +119,13 @@ jobs:
         run: |
           rest= hits= cc= rust= any=
           { echo "| component | |"; echo "|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
-          for c in darling arm64jit mtlvk app launcher retail vrooom dscbuilder; do
+          for c in darling arm64jit mtlvk launcher retail vrooom dscbuilder; do
             eval hit=\$HIT_$c
             if [ "$hit" = true ]; then
               hits="$hits $c"; b=false; echo "| $c | cached |" >> "$GITHUB_STEP_SUMMARY"
             else
               b=true any=true; echo "| $c | **built** |" >> "$GITHUB_STEP_SUMMARY"
-              case $c in darling|arm64jit|retail|dscbuilder) cc=true ;; mtlvk|app|launcher|vrooom) rust=true ;; esac
+              case $c in darling|arm64jit|retail|dscbuilder) cc=true ;; mtlvk|launcher|vrooom) rust=true ;; esac
               [ $c = darling ] || rest="$rest $c"
             fi
             echo "$c=$b" >> "$GITHUB_OUTPUT"
@@ -199,9 +191,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             build/release/out/cargo-mtlvk
-            build/release/out/cargo-app
             build/release/out/cargo-launcher
-          key: cargo-${{ runner.os }}-${{ hashFiles('linux/mtlvk/Cargo.lock', 'tools/launcher/Cargo.lock', 'tools/launcher/app/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('linux/mtlvk/Cargo.lock', 'tools/launcher/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       # Darling first and cached at once: the other components install into its destdir
@@ -246,12 +237,6 @@ jobs:
         with:
           path: build/release/out/parts/mtlvk
           key: ${{ steps.keys.outputs.mtlvk }}
-      - name: Save app
-        if: steps.plan.outputs.app == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/release/out/parts/app
-          key: ${{ steps.keys.outputs.app }}
       - name: Save launcher
         if: steps.plan.outputs.launcher == 'true'
         uses: actions/cache/save@v4
