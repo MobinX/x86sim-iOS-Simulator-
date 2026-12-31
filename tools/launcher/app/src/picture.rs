@@ -90,8 +90,11 @@ mod imp {
             }
         }
         pub fn paint(&self, at: Bounds<Pixels>, radius: Pixels, _live: bool, window: &mut Window) {
-            if let Some(i) = &self.now {
-                let _ = window.paint_image(at, at, Corners::all(radius), i.clone(), 0, false);
+            match &self.now {
+                Some(i) => { let _ = window.paint_image(at, at, Corners::all(radius), i.clone(), 0, false); }
+                // (3D or not, a screen without a picture is dark)
+                None if self.asked.get().is_none() => window.paint_quad(quad(at, Corners::all(radius), black(), Edges::default(), transparent_black(), BorderStyle::Solid)),
+                None => {}
             }
         }
         /// the ground round the picture
