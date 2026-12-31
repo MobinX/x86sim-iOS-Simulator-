@@ -620,7 +620,9 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
     read goes in place, ordered after the pixel's earlier writes by a by-region barrier inside the rendering, and in a
     pass of one layer and one sample a point, line or triangle list draw, direct or indexed, of at most 65,536
     primitives is drawn one primitive at a time with that barrier between them (the same on a device without the
-    loop, through render pass objects' input attachments);
+    loop, through render pass objects' input attachments). On a retail device primitives proven not to overlap are
+    drawn together (`Metrics::apart_fetch_draws`): the proof needs the bytes the GPU will read, which are known only
+    where the program has committed the command buffer before it is recorded, so a simulator phone's draws stay split;
   - rasterization-order attachment access (on a device without the loop): ordered by the hardware, drawn whole;
   - coherent tile-image reads (`VK_EXT_shader_tile_image`, none of the lab's devices): ordered by the hardware.
 
