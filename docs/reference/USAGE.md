@@ -13,7 +13,7 @@ The hub is x86Sim's window: a web page served by `x86sim serve` on this machine 
 window of its own. The AppImage opens it (no command, or its app menu entry), and so does `x86sim open [PAGE|DEVICE]`
 (PAGE: `versions`, `aot`, `settings`, `setup`, `develop`); either starts the server when it is not running. The app
 window is a Chromium-family browser's (`--app`, a profile of its own in `~/.local/share/x86sim/app-window`; the first
-of chromium, google-chrome, brave, edge, vivaldi, or `X86SIM_BROWSER`), so the browser keeps none of its shortcuts
+of chromium, google-chrome, brave, edge, vivaldi, helium, or `X86SIM_BROWSER`), so the browser keeps none of its shortcuts
 there: Ctrl+W, Ctrl+T, F5, F11 and the like reach the device. Without one the page opens in the default browser.
 The same page works from any browser (`http://127.0.0.1:7380`), over SSH port forwarding, and through a share link.
 Its pages:

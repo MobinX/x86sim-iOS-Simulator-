@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 /// Browsers whose `--app` window gives the page every key (in this order)
-const CHROMIUMS: [&str; 8] = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable", "vivaldi-stable"];
+const CHROMIUMS: [&str; 9] = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable", "vivaldi-stable", "helium-browser"];
 
 fn on_path(cmd: &str) -> Option<PathBuf> {
     if cmd.contains('/') {
