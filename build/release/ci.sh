@@ -6,7 +6,7 @@
 #                          packs them; a run that restores <comp> does not check those submodules out), to parts/<comp>
 #   ci.sh stage <comp>     after restoring parts/<comp>: put its outputs where build.sh puts them
 # Components: darling (Darling + arm64host, which links with Darling's build tree; its output is destdir itself),
-# arm64jit, mtlvk, launcher, retail, vrooom, dscbuilder. A key hashes HEAD's git objects for each input path (a tree, a blob or a submodule commit):
+# arm64jit, mtlvk, app, launcher, retail, vrooom, dscbuilder. A key hashes HEAD's git objects for each input path (a tree, a blob or a submodule commit):
 # it ignores uncommitted changes. When a component starts reading a file outside its inputs, add the path below;
 # bump KV to drop every cached component at once.
 #   OUT (default build/release/out), as build.sh
@@ -17,15 +17,17 @@ L=$OUT/destdir/opt/x86sim/darling/libexec/darling/usr/libexec/darling
 KV=1
 # collect / stage below decide what a cached component holds: this script is an input of every component
 SELF=build/release/ci.sh
-COMPONENTS="darling arm64jit mtlvk launcher retail vrooom dscbuilder"
+COMPONENTS="darling arm64jit mtlvk app launcher retail vrooom dscbuilder"
 
 inputs() { case $1 in
 	darling) echo $SELF external/darling host/arm64host tools/debug/set_macho_platform.py build/release/build.sh build/release/deps-ubuntu.sh build/darling-options.sh build/submodules.sh ;;
 	arm64jit) echo $SELF external/dynarmic linux/arm64jit build/release/build.sh build/release/deps-ubuntu.sh build/submodules.sh ;;
 	mtlvk) echo $SELF external/metal2vulkan linux/mtlvk build/release/build.sh ;;
+	# (before the launcher, which embeds the page it makes)
+	app) echo $SELF tools/launcher/app tools/launcher/hubapi build/web.sh build/release/build.sh build/release/deps-ubuntu.sh ;;
 	# include_str!/include_bytes! of files outside the crate: features.rs, desktop.rs, skill.rs
 	launcher) echo $SELF tools/launcher cli/libexec/arm64/features-def.json build/release/x86sim.desktop build/release/x86sim.png skills/x86sim/SKILL.md \
-		build/release/build.sh ;;
+		build/web.sh build/release/build.sh ;;
 	retail) echo $SELF external/idroid external/dynarmic external/metal2vulkan build/retail.sh build/release/build.sh build/release/deps-ubuntu.sh ;;
 	vrooom) echo $SELF build/vrooom.sh build/release/build.sh ;;
 	dscbuilder) echo $SELF linux/dsc-builder build/dsc-builder.sh build/release/build.sh build/release/deps-ubuntu.sh ;;
@@ -60,6 +62,10 @@ collect)
 	mtlvk)
 		cp -p "$OUT/cargo-mtlvk/release/mtlvk" "$P/"
 		for f in "$X"/external/metal2vulkan/LICENSE*; do cp "$f" "$P/licenses/metal2vulkan-$(basename "$f")"; done ;;
+	app)
+		cp -p "$OUT/cargo-app/release/x86sim-app" "$P/"
+		cp -a "$X/tools/launcher/core/src/share/dist" "$P/dist"
+		cp "$X/tools/launcher/app/src/LICENSE-lucide" "$X/tools/launcher/app/fonts/OFL-Inter.txt" "$P/licenses/" ;;
 	# x86sim: the one program (appimage.sh copies only it)
 	launcher) cp -p "$OUT/cargo-launcher/release/x86sim" "$P/" ;;
 	retail)
@@ -73,7 +79,7 @@ collect)
 	esac
 	# mtlvk's, the launcher's and retail's debug info (appimage.sh strips it too): a smaller cache. Nothing in destdir:
 	# appimage.sh strips only some of it, and DARLING_ID hashes the rest as built
-	case $2 in mtlvk|launcher) find "$P" -maxdepth 1 -type f -perm -u+x -exec strip --strip-debug {} + ;;
+	case $2 in mtlvk|app|launcher) find "$P" -maxdepth 1 -type f -perm -u+x -exec strip --strip-debug {} + ;;
 	retail) strip --strip-debug "$P/ikernel" "$P/gpu/bin/gpu-host" "$P/gpu/bin/reims-vgpu-compile" "$P/gpu/lib/libreims_vgpu.so" ;; esac
 	echo "ci: $2: $(du -sh "$P" | cut -f1) collected"
 	;;
@@ -86,6 +92,9 @@ stage)
 		(cd "$OUT/destdir" && while read -r m f; do chmod "$m" "$f"; done) < "$P/modes" ;;
 	arm64jit) mkdir -p "$L" && cp -p "$P/libarm64jit.so" "$P/a64hugecopy" "$L/" ;;
 	mtlvk) mkdir -p "$OUT/cargo-mtlvk/release" && cp -p "$P/mtlvk" "$OUT/cargo-mtlvk/release/" ;;
+	app)
+		mkdir -p "$OUT/cargo-app/release" && cp -p "$P/x86sim-app" "$OUT/cargo-app/release/"
+		rm -rf "$X/tools/launcher/core/src/share/dist" && cp -a "$P/dist" "$X/tools/launcher/core/src/share/dist" ;;
 	launcher) mkdir -p "$OUT/cargo-launcher/release" && cp -p "$P/x86sim" "$OUT/cargo-launcher/release/" ;;
 	retail)
 		mkdir -p "$OUT/retail/licenses" && cp -a "$P/ikernel" "$P/fwprep" "$P/gpu" "$P/guest" "$P/guest-mac" "$OUT/retail/"

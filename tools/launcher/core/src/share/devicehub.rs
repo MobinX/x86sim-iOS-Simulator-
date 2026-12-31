@@ -294,7 +294,7 @@ fn stream(srv: &Arc<Server>, mut s: TcpStream, req: &Req, g: &Grant, inst: &Inst
                 let payload = &pkt[video::HDR_LEN..];
                 match codec {
                     Codec::H264 => rewrap.push(payload, key).iter().try_for_each(|m| chunk(&mut s, m)),
-                    Codec::Jpeg => chunk(&mut s, &jpeg_part(payload)),
+                    Codec::Jpeg | Codec::Raw => chunk(&mut s, &jpeg_part(payload)),
                 }
             }
             Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),

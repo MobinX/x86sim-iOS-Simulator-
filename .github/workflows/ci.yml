@@ -33,21 +33,23 @@ jobs:
       zstd-level: "9"
       fresh: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh }}
   web:
-    # the hub's page (Rust → WebAssembly): its committed build (tools/launcher/core/src/share/dist) is what its source builds
+    # the app (tools/launcher/app): it builds for the browser, and its tests pass
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Rust toolchain of the page (tools/launcher/web/rust-toolchain.toml)
-        run: cd tools/launcher/web && rustup show active-toolchain
+      - name: Rust toolchain of the app (tools/launcher/app/rust-toolchain.toml)
+        run: cd tools/launcher/app && rustup show active-toolchain
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cache/x86sim/web-tools
             ~/.cargo/registry
-            tools/launcher/web/target
-          key: web-${{ runner.os }}-${{ hashFiles('tools/launcher/web/Cargo.lock', 'tools/launcher/web/rust-toolchain.toml', 'build/web.sh') }}
-      - run: build/web.sh --check
+            tools/launcher/app/target
+          key: web-${{ runner.os }}-${{ hashFiles('tools/launcher/app/Cargo.lock', 'tools/launcher/app/rust-toolchain.toml', 'build/web.sh') }}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libfontconfig1-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: cd tools/launcher/app && cargo test --locked
+      - run: build/web.sh
   arm64jit-tests:
     # libarm64jit's header-only parts with ASan and UBSan (tests/arm64/fastdispatch: the FastDispatch trim on both
     # paths; tests/arm64/liveprofile: the .live profile): clang only, no build, no phone. The scripts write their

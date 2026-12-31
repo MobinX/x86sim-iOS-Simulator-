@@ -9,14 +9,15 @@ Web Inspector [DEBUGGING.md](DEBUGGING.md); for building apps [BUILDING-APPS.md]
 
 ## The hub
 
-The hub is x86Sim's window: a web page served by `x86sim serve` on this machine (127.0.0.1:7380), opened in an app
-window of its own. The AppImage opens it (no command, or its app menu entry), and so does `x86sim open [PAGE|DEVICE]`
-(PAGE: `versions`, `aot`, `settings`, `setup`, `develop`); either starts the server when it is not running. The app
-window is a Chromium-family browser's (`--app`, a profile of its own in `~/.local/share/x86sim/app-window`; the first
-of chromium, google-chrome, brave, edge, vivaldi, or `X86SIM_BROWSER`), so the browser keeps none of its shortcuts
-there: Ctrl+W, Ctrl+T, F5, F11 and the like reach the device. Without one the page opens in the default browser.
-The same page works from any browser (`http://127.0.0.1:7380`), over SSH port forwarding, and through a share link.
-Its pages:
+The hub is `x86sim serve` on this machine (127.0.0.1:7380), and x86Sim's app shows it. The AppImage opens the app (no
+command, or its app menu entry), and so does `x86sim open [PAGE|DEVICE]` (PAGE: `versions`, `aot`, `settings`, `setup`,
+`develop`); either starts the hub when it is not running. The same app, with the same pages, works from any browser
+(`http://127.0.0.1:7380`), over SSH port forwarding, and through a share link. The desktop app takes the device's frames as
+they are, without video compression, and its keys all reach the device; it needs a Vulkan or OpenGL driver. Where it can't
+start, with `x86sim open --browser`, or when `X86SIM_BROWSER` names a browser, the app opens in one instead: in an app
+window of the first of chromium, google-chrome, brave, edge, vivaldi (`--app`, a profile of its own in
+`~/.local/share/x86sim/app-window`), where Ctrl+W, Ctrl+T, F5, F11 and the like reach the device too, else in the default
+browser. Its pages:
 
 - **Devices**: search, device type and sort over every device, then one row per device in groups: each pool, Standalone
   (running, in no pool) and Offline (off, in no pool). A row has the device's state, model and OS, memory, CPU and GPU
@@ -24,14 +25,11 @@ Its pages:
   its own, rename, clone, erase or remove it. Drop an .app, .ipa or .xcarchive on a running device's row to install
   it. **Running** keeps to the devices that are on; **Table** shows every device as one table instead of the groups
   (state, model, memory, CPU, OS and uptime as the width allows; a pool's member keeps to Open there, its pool's
-  controls are in the list). Both are remembered in this browser. **Take over** on a running device's page keeps agents
+  controls are in the list). Both are remembered. **Take over** on a running device's page keeps agents
   off it while you use it ([AGENT-TOOLS.md](AGENT-TOOLS.md)): they can look, not act, until **Hand back**. A device's page has its screen and buttons, its
-  feature toggles, memory, CPU and processes, and its logs (copied or saved). **Detach window** (beside the screen;
-  **Open in own window** in the ⋯ menus) moves the screen and its buttons into a window of their own, fitted to them,
-  as Simulator gives each device a window. The device's page shows **Reattach** meanwhile, and the window has
-  **Reattach** where Detach was; closing the window also brings the screen back. In a low window
-  the buttons go into columns beside each other. Not offered on a phone or tablet, or
-  below 640 px.
+  feature toggles, memory, CPU and processes, and its logs (copied or saved). The window button beside the screen
+  (**Open in own window** in the ⋯ menus) moves the screen and its buttons into a window of their own, as Simulator gives
+  each device a window; the same button there brings them back.
   Its Simulate section sets appearance, text size, Increase Contrast, fidelity and the hardware keyboard, and erases
   or clones the device. Location sets the simulated location (as `x86sim location`): a place (latitude, longitude, or a
   map link with it), one of Apple's scenarios, or a route between places at a speed. Further folds hold Share, Web
@@ -39,10 +37,11 @@ Its pages:
   the device's boot settings (graphics, background services, memory cap, GPU helper sharing, extra environment), its
   paths and ids, and app install. The overview says which
   GPU a running device renders on and whether its GPU buffers are shared or copied
-  ([METAL.md](../METAL.md#how-buffers-reach-the-gpu)). Screenshots and recordings are saved by the browser.
-- **Screens**: a device is drawn with a plain bezel and the corner radius of its device type. An iPhone Duo shows
-  both screens; its hinge button opens the hinge panel (a slider from closed to flat, and the poses). With Apple's 3D
-  model of the Duo on this computer it is drawn in 3D, the hinge following the slider; the model comes from your own
+  ([METAL.md](../METAL.md#how-buffers-reach-the-gpu)). Screenshots and recordings go to your downloads.
+- **Screens**: a device is drawn with a plain bezel and the corner radius of its device type. An iPhone Duo has
+  a hinge panel (a slider from closed to flat, and the poses). With Apple's 3D
+  model of the Duo on this computer it is drawn in 3D, the hinge following the slider: a drag beside it (or with the right button) turns it, the wheel there zooms, a double
+  right click resets the view; the model comes from your own
   Xcode.xip (`x86sim account download-xcode` or `x86sim dev setup sdk --xip` put it in
   `~/.local/share/x86sim/devicemodels`) and is never shipped. Without it the Duo is shown flat: the screen in use
   (the outer one closed, the inner one open past 85°), the hinge panel and poses the same.

@@ -29,8 +29,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-// The page (tools/launcher/web: Rust, Dioxus, compiled to WebAssembly; built by build/web.sh into dist/): every file of
-// it embedded (build.rs makes the table), no Node at build or run time, nothing from a CDN.
+// The page (tools/launcher/app: the app for the browser, compiled to WebAssembly; built by build/web.sh into dist/): every
+// file of it embedded (build.rs makes the table), nothing from a CDN.
 mod web_files {
     include!(concat!(env!("OUT_DIR"), "/web_files.rs"));
 }
@@ -241,7 +241,9 @@ fn read_head(src: impl Read, peer: SocketAddr, local: SocketAddr) -> Option<Req>
     r.into_inner().into_inner().read_exact(&mut tail).ok()?;
     body.extend(tail);
     // the BufReader may hold bytes past the request only for a pipelining client; we answer one request a connection
-    Some(Req { method, path, query, headers, body, peer, local, big: 0, upload: None })
+    // (a small app is a file as a big one is: stream_upload finds it all here)
+    let big = if path.ends_with("/install") && query.contains_key("name") { len } else { 0 };
+    Some(Req { method, path, query, headers, body, peer, local, big, upload: None })
 }
 
 pub(super) fn respond(s: &mut TcpStream, code: u16, ctype: &str, extra: &[(&str, String)], body: &[u8]) {
@@ -815,7 +817,7 @@ impl Server {
                     retail: i.retail.is_some(),
                     caps: crate::caps::of(i).into_iter().map(String::from).collect(),
                     pairable: crate::pairs::can_pair(i) && !crate::pool::is_template(&i.id),
-                    // its screen in points (a pair is drawn at one scale: the page's pairview.js)
+                    // its screen in points (a pair is drawn at one scale)
                     pt: vec![(i.screen.0 as f32 / i.scale.max(1.0)).round() as f64, (i.screen.1 as f32 / i.scale.max(1.0)).round() as f64],
                     pair: active,
                     pairs: mine,
@@ -941,7 +943,7 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             if let (Some(t), Some(_)) = (req.query.get("t"), srv.grant(&req)) {
                 extra.push(token_cookie(&req, t));
             }
-            return respond(&mut s, 200, "text/html; charset=utf-8", &extra, web_file("/index.html").map(|f| f.1).unwrap_or_default());
+            return respond(&mut s, 200, "text/html; charset=utf-8", &extra, web_file("/index.html").map_or(b"This x86Sim was built without its page: run build/web.sh, then build tools/launcher again. The desktop app works.", |f| f.1));
         }
         "/favicon.ico" => return respond(&mut s, 204, "image/x-icon", &[], b""),
         // a device hub's readiness (devicehub.rs): the server answers, nothing more
@@ -949,10 +951,18 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
         _ => {}
     }
     // the page's other files (no data in them: the token check comes with the API / socket); the big ones gzip-
-    // compressed once for browsers that take it
+    // compressed once for browsers that take it, its program as it was built, compressed
+    let accepts = req.headers.get("accept-encoding").is_some_and(|a| a.split(',').any(|e| e.trim().starts_with("gzip")));
+    if let Some((_, z)) = web_file(&format!("{p}.gz")) {
+        if accepts {
+            return respond(&mut s, 200, content_type(&p), &[("Content-Encoding", "gzip".to_string()), ("Vary", "Accept-Encoding".to_string())], z);
+        }
+        let mut whole = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(z), &mut whole);
+        return respond(&mut s, 200, content_type(&p), &[], &whole);
+    }
     if let Some((key, data)) = web_file(&p) {
         static PACKED: Mutex<Vec<(&'static str, &'static [u8])>> = Mutex::new(Vec::new());
-        let accepts = req.headers.get("accept-encoding").is_some_and(|a| a.split(',').any(|e| e.trim().starts_with("gzip")));
         if accepts && data.len() > 4096 {
             let z = {
                 let mut g = PACKED.lock().unwrap();
@@ -1347,7 +1357,7 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             if !upgrade(&mut s, &req) {
                 return;
             }
-            session(srv, s, inst, g, &req.query);
+            session(srv, s, inst, g, &req.query, local_trusted(&req));
         }
         // the Accessibility Inspector (axapi.rs)
         (_, ["api", "phones", id, "ax", what]) if srv.visible(&g, id) => {
@@ -1446,17 +1456,29 @@ fn device_limits(inst: &instance::Instance, owner: bool) -> Value {
            "owner": owner})
 }
 
-/// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out
-fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>) {
-    let codec = if q.get("codec").map(String::as_str) == Some("jpeg") { Codec::Jpeg } else { Codec::H264 };
-    let (width, quality, fps) = stream_params(q);
+/// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out.
+/// `local`: the browser is on this machine
+fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>, local: bool) {
+    let (width, quality, mut fps) = stream_params(q);
     // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2, the outer one as
     // video::OUTER + 1 / 2, each at its own width (`w`, `w2`). Only with Apple's model (devicemodel.rs): without it
     // the page draws the phone flat, the screen shown (the hello's model3d tells it)
     let model3d = inst.inner.is_some() && crate::devicemodel::present();
     let both = q.get("duo").map(String::as_str) == Some("1") && model3d;
+    let on = |k: &str| q.get(k).is_some_and(|v| v != "0");
+    // (raw=only: the desktop app, which decodes nothing)
+    let only = q.get("raw").is_some_and(|v| v == "only");
+    let codec = match q.get("codec").map(String::as_str) {
+        Some("jpeg") => Codec::Jpeg,
+        // the CPU's H.264 takes up to two cores and 30 ms a frame: a browser here that can show pixels gets them instead
+        _ if local && (only || on("raw") && !both && !video::gpu_encodes()) => Codec::Raw,
+        _ => Codec::H264,
+    };
+    if codec == Codec::Raw && !on("fps") {
+        fps = 60;
+    }
     let width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
-    let (tx, rx) = mpsc::sync_channel::<Out>(if both { 10 } else { 6 });
+    let (tx, rx) = mpsc::sync_channel::<Out>(if both { 10 } else if codec == Codec::Raw { 2 } else { 6 });
     let Ok(w) = s.try_clone() else { return };
     let _ = w.set_write_timeout(Some(Duration::from_secs(10)));
     // sound has its own queue (100 ms of 10 ms packets) and writer: it goes out between video frames, never behind a
@@ -1505,7 +1527,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     let state = |inst: &Instance| json!({"t": "state", "orientation": inst.orientation(), "hinge": inst.hinge(), "inner_active": inst.inner_active(), "running": running(inst)});
     let _ = tx.send(Out::Text(
         json!({"t": "hello", "role": g.role, "phone": inst.id, "name": inst.name, "model": inst.model, "platform": inst.platform, "corner": inst.corner, "two_screens": inst.inner.is_some(), "model3d": model3d, "mouse": mouse, "fps": fps,
-               "codec": if codec == Codec::H264 { "h264" } else { "jpeg" }, "expires": g.expires, "audio": true, "build": web_build(), "poses": hid::HINGE_POSES.iter().map(|p| json!({"key": p.key, "label": p.label, "angle": p.angle, "orientation": p.orientation})).collect::<Vec<_>>()})
+               "codec": match codec { Codec::H264 => "h264", Codec::Jpeg => "jpeg", Codec::Raw => "raw" }, "expires": g.expires, "audio": true, "build": web_build(), "poses": hid::HINGE_POSES.iter().map(|p| json!({"key": p.key, "label": p.label, "angle": p.angle, "orientation": p.orientation})).collect::<Vec<_>>()})
         .to_string(),
     ));
     let key = |screen, width| StreamKey { phone: inst.id.clone(), codec, width, quality, fps, screen };
@@ -2233,6 +2255,14 @@ mod tests {
         let g = srv.grant(&with(&l.token)).unwrap();
         assert_eq!(g.phone.as_deref(), Some("device-a64-x"));
         assert!(!srv.visible(&g, "device-a64-y"));
+    }
+
+    #[test]
+    fn a_small_app_is_a_file_too() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 1));
+        let big = |target: &str| read_head(format!("POST {target} HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc").as_bytes(), at, at).map(|r| (r.big, r.body));
+        assert_eq!(big("/api/phones/x/install?name=a.zip"), Some((3, b"abc".to_vec())));
+        assert_eq!(big("/api/phones/x/install"), Some((0, b"abc".to_vec())));
     }
 
     #[test]

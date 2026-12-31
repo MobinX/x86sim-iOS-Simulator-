@@ -161,7 +161,7 @@ export PATH="$APP/bin:$PATH"
 B=$APP/tools/launcher/target/release
 cmd=${1:-open}
 case "$cmd" in
-# the hub in an app window (core share/app.rs); "launcher" was the desktop GUI's name, kept for old menu entries
+# the desktop app, or the hub in a browser (core share/app.rs); "launcher" was the desktop GUI's name, kept for old menu entries
 open | launcher | gui) [ $# -gt 0 ] && shift; exec "$B/x86sim" open "$@" ;;
 aot | mcp | dev | serve) exec "$B/x86sim" "$@" ;;
 x86sim) shift; exec "$B/x86sim" "$@" ;;

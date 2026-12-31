@@ -52,11 +52,10 @@ Do not "fix" these by building or committing them; each is deliberate.
 - **Clean up when the task ends,** including after a failed or abandoned run: delete your `~/scratch/<task>` and
   anything you made in /tmp. Delete only what you created; never clear other people's files in /tmp.
 
-## 4. Hub web UI
+## 4. The app (desktop and browser)
 
-- **Before any change to `tools/launcher/web` (the hub page), load and follow `.claude/skills/hub-ui/SKILL.md`.**
-  It requires: accessible to people and AI agents (WCAG 2.2 AA, checked by `tests/hub-web/a11y.mjs`), Tailwind
-  defaults, strict CSP, conventional Dioxus.
+- **Before any change to `tools/launcher/app` (the GUI), load and follow `.claude/skills/hub-ui/SKILL.md`.** It requires:
+  one source for the desktop app and the hub's page, the kit's theme, strict CSP, a test for what a control does.
 
 ## 5. Credit the AI models used
 
@@ -124,13 +123,13 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 | The one binary `x86sim` | core/`bin/x86sim.rs` + `bin/{ctl,ax,mcp,x86sim}_parts/` | Argument parsing and dispatch only; the logic is in core modules. `cli/x86sim` is a symlink to it |
 | MCP server | core/`bin/mcp_parts/mod.rs` (`tools()`, `call()`); `dev::mcp_tools()`, `share::mcp_tools()`; HTTP transport `share/mcphttp/` | A tool is a thin wrapper over a core function that a CLI command also uses |
 | Hub, server side | core/`share/` (`server.rs`, `video.rs`, `ws.rs`), core/`share/hub/` (settings, AOT page, account) | Hub routes; they call core modules |
-| Hub, web page | `tools/launcher/web` (Dioxus → wasm; API types in `web/hubapi`), built by `build/web.sh` into core/`share/dist` | UI only. Follow `.claude/skills/hub-ui` |
+| The app (GUI) | `tools/launcher/app` (GPUI Kit): `x86sim-app` on the desktop, the hub's page as WebAssembly (`build/web.sh` → core/`share/dist`, not committed); API types in `tools/launcher/hubapi` | UI only, against the hub's API. Follow `.claude/skills/hub-ui` |
 | Guest-side code | `host/<name>/` (simshim, simfb, indigohid, simhid, openurl, metalhostd+vkmtl, iosurfaced, simax, simnet, simaudio, simbridge, simhost, ...); what several share: `host/common/` (`machcompat.h`: Mach calls some SDKs don't declare; `hswire.h`: the host_support wire) | Mach-O that runs in the simulator or in Darling. Binaries are committed under `host/<name>/arm64*/` and are only ever made by `build/mac-build-arm64-shims.sh` (simhost: `mac-build-simhost.sh`, diag: `mac-build-diag.sh`). These scripts **run on Linux** despite their names (`build/mac-env.sh` → `linux-env.sh`). Never commit a hand-built binary |
 | Native Linux pieces | `linux/arm64jit` (libarm64jit, a64hugecopy; core `arm64jit.rs`: `x86sim build arm64jit`), `linux/mtlvk` (Metal command server, `make mtlvk`) | JIT and GPU host processes |
 | Submodules | `external/darling`, `external/dynarmic`, `external/metal2vulkan` (branch `x86sim` of each fork) | A fix to their code goes into the fork (docs/REPOS.md has the push order). Example: a Metal translation or command-ordering fix belongs in metal2vulkan's runtime, not as a workaround in `linux/mtlvk` |
 | Configuration | `cli/lib/config.sh` (the one implementation) → core/`config.rs` (`config::get`, `load`, `apply`) | Every `X86SIM_*` setting. Rust never re-implements the defaults |
 | Build scripts | `build/` (`linux-env.sh`, `linux-swiftc.sh`, `linux-metal.sh`, `linux-bin/`, `sdk/`, `release/`), `Makefile` | Everything builds on Linux (rule 1) |
-| Tests | Rust unit tests in core (`cargo test -p x86sim-core` in tools/launcher); `tests/cli` (offline CLI checks), `tests/ax`, `tests/dev`, `tests/mcp`, `tests/pool` (e2e through MCP/CLI; their MCP client: `tests/mcpclient.py`), `tests/apps` (app regression), `tests/hub-web` (`run.mjs`, `a11y.mjs`), `tests/metal`, `tests/arm64`; the dev tools' Rust tests share `dev::testutil` (`fixtures`, `tmp`, `tree`) | Add a check next to the code it covers |
+| Tests | Rust unit tests in core (`cargo test -p x86sim-core` in tools/launcher); `tests/cli` (offline CLI checks), `tests/ax`, `tests/dev`, `tests/mcp`, `tests/pool` (e2e through MCP/CLI; their MCP client: `tests/mcpclient.py`), `tests/apps` (app regression), `tests/hub-web` (`run.mjs`), the app's in `tools/launcher/app` (`cargo test`), `tests/metal`, `tests/arm64`; the dev tools' Rust tests share `dev::testutil` (`fixtures`, `tmp`, `tree`) | Add a check next to the code it covers |
 
 ### Per-phone vs host-wide state
 

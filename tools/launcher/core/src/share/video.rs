@@ -2,7 +2,8 @@
 //! phone's frame ring (sleeping on its futex while the screen is still), turns the frame upright as the launcher's
 //! viewer does (the device orientation, a two-screen phone's inner panel), scales it with an area filter and encodes
 //! it once for every viewer of that stream: H.264 (NVIDIA's encoder where there is one, retail/libav.rs; else OpenH264,
-//! built from source into the binary: the AppImage carries no ffmpeg) or JPEG. A viewer that falls behind skips to the next key frame instead of queueing.
+//! built from source into the binary: the AppImage carries no ffmpeg), JPEG, or for a browser on this machine the pixels
+//! as they are. A viewer that falls behind skips to the next key frame instead of queueing.
 use crate::hid;
 use crate::instance::Instance;
 use crate::retail::libav::{Encoder, Picture};
@@ -207,6 +208,44 @@ impl Rgb {
     }
 }
 
+/// How many threads scale a picture of `pixels`
+fn scale_threads(pixels: usize) -> usize {
+    if pixels < 256 * 256 {
+        return 1;
+    }
+    std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1).clamp(1, 4)
+}
+
+/// The frame upright at `ow` x `oh` as BGRX appended to `out`: copied where it has that size already, else [`scale`]'s
+/// filter
+fn bgrx_into(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32, out: &mut Vec<u8>) {
+    let line = ow as usize * 4;
+    if rot.is_multiple_of(360) && (ow, oh) == (f.w, f.h) {
+        for row in px.chunks(f.stride as usize).take(oh as usize) {
+            out.extend_from_slice(&row[..line]);
+        }
+        return;
+    }
+    let Samples { kx, ky, col, row } = Samples::of(f, rot, ow, oh);
+    let n = (kx * ky) as u32;
+    let at = out.len();
+    out.resize(at + line * oh as usize, 255);
+    let band = (oh as usize).div_ceil(scale_threads((ow * oh) as usize));
+    let run = |rows: &[usize], out: &mut [u8]| {
+        for (rows, line) in rows.chunks_exact(ky).zip(out.chunks_exact_mut(line)) {
+            for (cols, d) in col.chunks_exact(kx).zip(line.chunks_exact_mut(4)) {
+                let (r, g, b) = I420Scaler::sample_rgb(px, rows, cols, n);
+                d[..3].copy_from_slice(&[b as u8, g as u8, r as u8]);
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for (rows, out) in row.chunks(band * ky).zip(out[at..].chunks_mut(band * line)) {
+            s.spawn(|| run(rows, out));
+        }
+    });
+}
+
 /// Reusable BGRA -> I420 scaler with cached sample LUTs and parallel row-band conversion.
 /// Avoids allocating an intermediate RGB24 frame and fresh Y/U/V planes on every encoded frame,
 /// while producing byte-for-byte identical output to `scale(...).i420()`.
@@ -281,11 +320,7 @@ impl I420Scaler {
         let row = &self.row;
         let ch = oh_ / 2;
         let cw = ow_ / 2;
-        let threads = if ow_ * oh_ >= 256 * 256 {
-            std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1).clamp(1, 4)
-        } else {
-            1
-        };
+        let threads = scale_threads(ow_ * oh_);
         let band_ch = ch.div_ceil(threads).max(1);
         let run_band = |cy0: usize, y_band: &mut [u8], u_band: &mut [u8], v_band: &mut [u8]| {
             let rows_in_band = u_band.len() / cw;
@@ -357,6 +392,8 @@ impl I420Scaler {
 pub enum Codec {
     H264,
     Jpeg,
+    /// the pixels, not encoded: for a browser on this machine where no GPU encodes (server.rs session)
+    Raw,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -381,10 +418,11 @@ pub enum Out {
     Close,
 }
 
-/// The binary header of a video packet: kind (1 H.264 Annex B access unit, 2 JPEG; audio.rs: 3 Opus, 4 PCM; a
+/// The binary header of a video packet: kind (1 H.264 Annex B access unit, 2 JPEG; audio.rs: 3 Opus, 4 PCM; RAW: BGRX rows; a
 /// two-screen phone's outer screen beside the inner one: OUTER + 1 / 2), flags (1 key frame), width, height
 /// (u16 LE each), the capture time (u64 LE microseconds, unix), then the payload
 pub const HDR_LEN: usize = 14;
+pub const RAW: u8 = 6;
 /// added to a video packet's kind for the outer screen of a both-screens socket
 pub const OUTER: u8 = 16;
 pub fn packet(kind: u8, key: bool, w: u32, h: u32, t_us: u64, payload: &[u8]) -> Vec<u8> {
@@ -403,6 +441,10 @@ struct Sub {
     tx: SyncSender<Out>,
     /// dropped a packet: skips to the next key frame
     waiting_key: bool,
+    /// Raw: the frames sent and dropped since then
+    since: Instant,
+    sent: u32,
+    dropped: u32,
 }
 
 pub struct Streamer {
@@ -446,7 +488,7 @@ pub fn join(inst: &Instance, key: StreamKey, tx: SyncSender<Out>) -> (Arc<Stream
             s
         })
         .clone();
-    s.subs.lock().unwrap().push(Sub { id, tx, waiting_key: true });
+    s.subs.lock().unwrap().push(Sub { id, tx, waiting_key: true, since: Instant::now(), sent: 0, dropped: 0 });
     s.want_key.store(true, Ordering::Relaxed);
     (s, id)
 }
@@ -469,15 +511,25 @@ impl Streamer {
             if s.waiting_key && !key {
                 return true;
             }
+            // most frames dropped for a while: not really on this machine (a forwarded port), or too slow a browser.
+            // The page asks for H.264 instead
+            if self.key.codec == Codec::Raw && s.since.elapsed() > Duration::from_secs(3) {
+                if s.dropped > s.sent {
+                    return !matches!(s.tx.try_send(Out::Text(r#"{"t":"slow"}"#.into())), Ok(()) | Err(TrySendError::Disconnected(_)));
+                }
+                (s.since, s.sent, s.dropped) = (Instant::now(), 0, 0);
+            }
             match s.tx.try_send(Out::Video(pkt.clone(), key)) {
                 Ok(()) => {
                     s.waiting_key = false;
+                    s.sent += 1;
                     true
                 }
                 Err(TrySendError::Full(_)) => {
                     // H.264 frames depend on the ones before: this viewer waits for the next key frame
                     s.waiting_key = self.key.codec == Codec::H264;
-                    lost = true;
+                    s.dropped += 1;
+                    lost = self.key.codec != Codec::Raw;
                     true
                 }
                 Err(TrySendError::Disconnected(_)) => false,
@@ -561,7 +613,22 @@ impl Streamer {
             let codec = self.key.codec;
             let (max_w, rot) = (self.key.width, tgt.rot);
             let started = Instant::now();
+            let time_us = |t_ns: u64| if t_ns > 0 { t_ns / 1000 } else { t0.elapsed().as_micros() as u64 };
+            let mut raw = Vec::new();
             let (ow, oh, fseq, t_ns, jpeg_rgb) = match codec {
+                Codec::Raw => {
+                    let Some((ow, oh, fseq, t_ns)) = ring.latest_with(|f, px| {
+                        let (ow, oh) = out_size(f.w, f.h, rot, max_w);
+                        raw.reserve_exact(HDR_LEN + (ow * oh * 4) as usize);
+                        raw.extend(packet(RAW + kind_add, true, ow, oh, time_us(f.t_ns), &[]));
+                        bgrx_into(f, px, rot, ow, oh, &mut raw);
+                        (ow, oh, f.seq, f.t_ns)
+                    }) else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    (ow, oh, fseq, t_ns, None)
+                }
                 Codec::H264 => {
                     let Some((ow, oh, fseq, t_ns)) = ring.latest_with(|f, px| {
                         let (ow, oh) = out_size(f.w, f.h, rot, max_w);
@@ -594,8 +661,9 @@ impl Streamer {
             // Carry the deadline across normal wake-up jitter and scaling time. After a
             // stall, cap the catch-up so consecutive encodes cannot begin back-to-back.
             next_enc = (next_enc + min_gap).max(started + min_gap / 2);
-            let t_us = if t_ns > 0 { t_ns / 1000 } else { t0.elapsed().as_micros() as u64 };
+            let t_us = time_us(t_ns);
             let (pkt, key) = match codec {
+                Codec::Raw => (raw, true),
                 Codec::Jpeg => {
                     let rgb = jpeg_rgb.unwrap();
                     let q = [55, 72, 88][self.key.quality.min(2) as usize];
@@ -640,7 +708,7 @@ impl Streamer {
                     }
                 }
             };
-            if codec == Codec::Jpeg {
+            if codec != Codec::H264 {
                 self.want_key.store(false, Ordering::Relaxed);
             }
             sent_seq = fseq;
@@ -784,6 +852,23 @@ pub fn snapshot_png(inst: &Instance, fresh: Option<std::time::Duration>) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unencoded frames are the pictures the other streams are made from, whatever the turn, the size and the padding
+    #[test]
+    fn bgrx_is_scale() {
+        let (w, h, stride) = (300u32, 420u32, 1280u32);
+        let f = Frame { w, h, stride, seq: 1, t_ns: 0, bgra: vec![] };
+        let px: Vec<u8> = (0..stride * h).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+        for rot in [0, 90, 180, 270] {
+            for max_w in [w, 288, 100] {
+                let (ow, oh) = out_size(w, h, rot, max_w);
+                let mut out = vec![7];
+                bgrx_into(&f, &px, rot, ow, oh, &mut out);
+                let rgb: Vec<u8> = out[1..].chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+                assert!(rgb == scale(&f, &px, rot, ow, oh).px, "{rot} {ow}x{oh}");
+            }
+        }
+    }
 
     #[test]
     fn scale_turns_like_png() {
