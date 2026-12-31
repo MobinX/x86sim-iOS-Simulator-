@@ -1347,7 +1347,7 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             if !upgrade(&mut s, &req) {
                 return;
             }
-            session(srv, s, inst, g, &req.query);
+            session(srv, s, inst, g, &req.query, local_trusted(&req));
         }
         // the Accessibility Inspector (axapi.rs)
         (_, ["api", "phones", id, "ax", what]) if srv.visible(&g, id) => {
@@ -1446,17 +1446,27 @@ fn device_limits(inst: &instance::Instance, owner: bool) -> Value {
            "owner": owner})
 }
 
-/// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out
-fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>) {
-    let codec = if q.get("codec").map(String::as_str) == Some("jpeg") { Codec::Jpeg } else { Codec::H264 };
-    let (width, quality, fps) = stream_params(q);
+/// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out.
+/// `local`: the browser is on this machine
+fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>, local: bool) {
+    let (width, quality, mut fps) = stream_params(q);
     // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2, the outer one as
     // video::OUTER + 1 / 2, each at its own width (`w`, `w2`). Only with Apple's model (devicemodel.rs): without it
     // the page draws the phone flat, the screen shown (the hello's model3d tells it)
     let model3d = inst.inner.is_some() && crate::devicemodel::present();
     let both = q.get("duo").map(String::as_str) == Some("1") && model3d;
+    let on = |k: &str| q.get(k).is_some_and(|v| v != "0");
+    let codec = match q.get("codec").map(String::as_str) {
+        Some("jpeg") => Codec::Jpeg,
+        // the CPU's H.264 takes up to two cores and 30 ms a frame: a browser here that can show pixels gets them instead
+        _ if on("raw") && local && !both && !video::gpu_encodes() => Codec::Raw,
+        _ => Codec::H264,
+    };
+    if codec == Codec::Raw && !on("fps") {
+        fps = 60;
+    }
     let width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
-    let (tx, rx) = mpsc::sync_channel::<Out>(if both { 10 } else { 6 });
+    let (tx, rx) = mpsc::sync_channel::<Out>(if both { 10 } else if codec == Codec::Raw { 2 } else { 6 });
     let Ok(w) = s.try_clone() else { return };
     let _ = w.set_write_timeout(Some(Duration::from_secs(10)));
     // sound has its own queue (100 ms of 10 ms packets) and writer: it goes out between video frames, never behind a
@@ -1505,7 +1515,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     let state = |inst: &Instance| json!({"t": "state", "orientation": inst.orientation(), "hinge": inst.hinge(), "inner_active": inst.inner_active(), "running": running(inst)});
     let _ = tx.send(Out::Text(
         json!({"t": "hello", "role": g.role, "phone": inst.id, "name": inst.name, "model": inst.model, "platform": inst.platform, "corner": inst.corner, "two_screens": inst.inner.is_some(), "model3d": model3d, "mouse": mouse, "fps": fps,
-               "codec": if codec == Codec::H264 { "h264" } else { "jpeg" }, "expires": g.expires, "audio": true, "build": web_build(), "poses": hid::HINGE_POSES.iter().map(|p| json!({"key": p.key, "label": p.label, "angle": p.angle, "orientation": p.orientation})).collect::<Vec<_>>()})
+               "codec": match codec { Codec::H264 => "h264", Codec::Jpeg => "jpeg", Codec::Raw => "raw" }, "expires": g.expires, "audio": true, "build": web_build(), "poses": hid::HINGE_POSES.iter().map(|p| json!({"key": p.key, "label": p.label, "angle": p.angle, "orientation": p.orientation})).collect::<Vec<_>>()})
         .to_string(),
     ));
     let key = |screen, width| StreamKey { phone: inst.id.clone(), codec, width, quality, fps, screen };

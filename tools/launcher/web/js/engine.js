@@ -1,5 +1,5 @@
 // x86Sim hub: the device's screen (a plain ES module; the Rust page constructs window.X86simEngine with the elements it
-// rendered). Its socket (/ws/<id>, share/server.rs session), the picture (H.264 through WebCodecs, else JPEG) drawn on a
+// rendered). Its socket (/ws/<id>, share/server.rs session), the picture (the pixels on the hub's own machine, H.264 through WebCodecs, else JPEG) drawn on a
 // canvas, touches, multi-touch, the wheel, keys, paste, sound and the microphone, recording, and the two-screen phone
 // in 3D (duo3d.js). No framework on the frame path: a frame goes from the socket to the decoder to the canvas.
 //
@@ -48,6 +48,9 @@ class Engine {
   alive = true;
   retry = 0;
   canH264 = "VideoDecoder" in window && window.isSecureContext;
+  // the hub is on this machine: frames can come unencoded (the server decides; it says "slow" when they don't get through)
+  canRaw = "VideoFrame" in window && window.isSecureContext && /^(localhost|127\..*|\[::1\])$/.test(location.hostname);
+  late = 0;
   duo = null;
   duoLoading = false;
   hingeSyncs = new Set();
@@ -268,6 +271,8 @@ class Engine {
     // width, as the device draws it: the browser scales that down by less than two, which keeps more than the
     // server's scaling to the room's width does.
     const room = this.roomWidth();
+    // unencoded: the room's width, whatever the quality (nothing is lost, colour included)
+    if (room && this.info?.codec === "raw") return Math.max(240, Math.floor(room / 16) * 16);
     if (room && this.res === 1) {
       const own = aspect >= 1 ? Math.max(scr[0], scr[1]) : Math.min(scr[0], scr[1]);
       const two = Math.floor((2 * room) / 16) * 16;
@@ -292,7 +297,7 @@ class Engine {
     this.lastStats = now;
     const l = this.lat.length ? this.lat.reduce((a, b) => a + b, 0) / this.lat.length : null;
     this.curFps = Math.round(this.frames / dt);
-    let line = !this.fw ? "" : `${this.codec.toUpperCase()} ${this.fw}×${this.fh}\n${(this.frames / dt).toFixed(0)} fps · ${((this.bytes * 8) / dt / 1e6).toFixed(2)} Mbit/s` + (l !== null && l >= 0 && l < 5000 ? `\nframe age ${l.toFixed(0)} ms` : "");
+    let line = !this.fw ? "" : `${this.info?.codec === "raw" ? "Unencoded" : this.codec.toUpperCase()} ${this.fw}×${this.fh}\n${(this.frames / dt).toFixed(0)} fps · ${((this.bytes * 8) / dt / 1e6).toFixed(2)} Mbit/s` + (l !== null && l >= 0 && l < 5000 ? `\nframe age ${l.toFixed(0)} ms` : "");
     if (this.soundOn && this.actx && this.aLat.length) {
       const net = this.aLat.reduce((a, b) => a + b, 0) / this.aLat.length;
       const q = Math.max(0, this.nextT - this.actx.currentTime) * 1000, out = ((this.actx.outputLatency || 0) + (this.actx.baseLatency || 0)) * 1000;
@@ -349,6 +354,15 @@ class Engine {
     this.arrivals?.set(t, arrive);
     this.dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: t, data }));
   }
+  onRaw(w, hh, t, data, arrive) {
+    // frames that arrive long after they were made: this page can't keep up with them
+    this.late = Date.now() - t / 1000 > 250 ? this.late + 1 : 0;
+    if (this.late > 60) return this.rawOff();
+    const f = new VideoFrame(data, { format: "BGRX", codedWidth: w, codedHeight: hh, timestamp: t });
+    this.draw(f, w, hh, arrive);
+    f.close();
+  }
+  rawOff() { this.canRaw = false; this.info = { ...this.info, codec: this.codec }; this.connect(); }
   onJpeg(data, arrive) {
     if (this.jpegBusy) { this.pendingJpeg = data; return; }
     this.jpegBusy = true;
@@ -460,7 +474,7 @@ class Engine {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const w = (this.connW = this.wantWidth());
     if (this.duo) this.duo.reset();
-    const u = `${proto}//${location.host}/ws/${encodeURIComponent(this.o.id)}?codec=${this.codec}&w=${w}&q=${this.quality}&fps=${this.fpsWant}` + this.ownSize() + (this.duoOK ? `&duo=1&w2=${Math.round((w * 0.6) / 16) * 16}` : "") + (TOKEN() ? "&t=" + encodeURIComponent(TOKEN()) : "");
+    const u = `${proto}//${location.host}/ws/${encodeURIComponent(this.o.id)}?codec=${this.codec}&w=${w}&q=${this.quality}&fps=${this.fpsWant}` + (this.canRaw ? "&raw=1" : "") + this.ownSize() + (this.duoOK ? `&duo=1&w2=${Math.round((w * 0.6) / 16) * 16}` : "") + (TOKEN() ? "&t=" + encodeURIComponent(TOKEN()) : "");
     const ws = (this.ws = new WebSocket(u));
     ws.binaryType = "arraybuffer";
     ws.onopen = () => { this.retry = 0; if (this.soundOn) { this.nextT = 0; this.send({ t: "audio", on: true, codec: this.aCodec }); } };
@@ -478,6 +492,7 @@ class Engine {
       if (this.duo && (kind & 15) <= 2) return this.duo.packet(kind, key, fw, fh, t, data);
       if (kind === 1) this.onH264(key, fw, fh, t, data, arrive);
       else if (kind === 2) this.onJpeg(data, arrive);
+      else if (kind === 6) this.onRaw(fw, fh, t, data, arrive);
     };
     ws.onclose = () => {
       if (!this.alive) return;
@@ -519,7 +534,8 @@ class Engine {
     } else if (m.t === "expired") {
       this.setScreen("expired");
       this.alive = false;
-    } else if (m.t === "error") this.emit("toast", m.error);
+    } else if (m.t === "slow") this.rawOff();
+    else if (m.t === "error") this.emit("toast", m.error);
   }
 
   // ---- the 3D phone (duo3d.js) in place of the flat canvas
