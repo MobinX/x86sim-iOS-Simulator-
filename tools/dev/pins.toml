@@ -56,10 +56,10 @@ repo = "https://github.com/tuist/tuist"
 version = "4.218.5"
 commit = "d6ea260c244b3221900880ccfbd4a5c081c85a31"
 
-# .NET for iOS: the SDK channel (dotnet-install.sh) and the iOS workload of the Darwin SDK's version
+# .NET for iOS: the SDK channel, its release list ({version}: the channel; it has each file's SHA-512) and the iOS workload of the Darwin SDK's version
 [dotnet]
 version = "10.0"
-url = "https://dot.net/v1/dotnet-install.sh"
+url = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/{version}/releases.json"
 
 # the no-Xcode mode (setup/nosdk.rs): the linker toolset, the Objective-C runtime headers, the iOS update reader, and
 # the open sources its Darwin include tree and Swift overlays are built from
@@ -79,10 +79,24 @@ commit = "66b86bd525e8cb90f9012543be89b1f092b75cf3"
 # apple-oss-distributions/<repo> at these tags; swift53: the last open Foundation / Dispatch overlay
 [oss]
 tags = { Libc = "Libc-1752.100.10", xnu = "xnu-12377.1.9", libpthread = "libpthread-539", libplatform = "libplatform-375.100.10", libclosure = "libclosure-96", libmalloc = "libmalloc-812.100.31", CarbonHeaders = "CarbonHeaders-18.1", AvailabilityVersions = "AvailabilityVersions-157.2", Libm = "Libm-2026", libdispatch = "libdispatch-1542.0.4", CF = "CF-1153.18" }
+# the commits those tags were at on 2026-12-31 (a tag can be moved)
+[oss.commits]
+Libc = "71bbe350ab79eef58113991d817ccc6165061a64"
+xnu = "f6217f891ac0bb64f3d375211650a4c1ff8ca1ea"
+libpthread = "42d026df5b07825070f60134b980a1ec2552dfee"
+libplatform = "2512ffd8bb5c6caff3c8ea83331ab8a0adc820c3"
+libclosure = "3668b0837f47be3cc1c404fb5e360f4ff178ca13"
+libmalloc = "c49dafa25f1efe8607701ae6014a663ad2ee437f"
+CarbonHeaders = "214a9ae7ab3c0c78ddb50328ca226e6313c4c782"
+AvailabilityVersions = "149b1777f3e8c2133042d8e188f72e3adf6a7110"
+Libm = "17a5f9daa3f5679f7536b26f133b40cc078753c3"
+libdispatch = "2361ffb78a76f7ee488cd052eb0bc5c767118bf9"
+CF = "dc54c6bb1c1e5e0b9486c1d26dd5bef110b20bf3"
 
 [swift53]
 repo = "https://github.com/swiftlang/swift"
 version = "swift-5.3-RELEASE"
+commit = "e7c2f897ad2766b1664b56f3a77d939b844dd135"
 
 # Kotlin Multiplatform (dev/build/kmp.rs): the host LLVM and libffi archives Kotlin/Native 2.3 / 2.4 link with,
 # keyed by archive (served by JetBrains on 2026-11-14; the libffi digest is the served archive's, not the server's
@@ -114,6 +128,24 @@ version = "4.7.2"
 [nativescript]
 repo = "https://github.com/NativeScript/ios.git"
 commit = "1947334ef7400d05eba37982ac21c50cda5e1688"
+
+# swift.org's toolchain (setup/mod.rs, install_swift), by its build's name. swift.org gives PGP signatures and no
+# checksums: these are of the archives those signatures (key 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F) were good for on
+# 2026-12-31. version is tools/dev/swift-version's: change both together.
+[swift]
+version = "6.4.4"
+[swift.sha256]
+"ubuntu22.04" = "6e6ee0ba923153e37d7475e38e61332089a574db96777c7ef652af6ae1f6bd5c"
+"ubuntu24.04" = "d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6"
+"ubuntu26.04" = "4d585ff0964a88f96e9fce4bda9a749b5256533d3353510f6246707099d2db57"
+"debian12" = "15e73fd753ee52587b779ecde8bb0635ad96e6eb5fb21d5e6216a41f009b64aa"
+"debian13" = "201f8c92f8e44b1553d0491f6a4eb411f92266c2ff6d875c6293342fdda9e767"
+"ubi9" = "aebe507508ac733fc7d21407eff59ae5f824e4e74d6caadf7b2cc38330ab4136"
+
+# Chromium's depot_tools (gclient), for the Dart SDK that Flutter's gen_snapshot is built from (setup/flutter.rs)
+[depot_tools]
+repo = "https://chromium.googlesource.com/chromium/tools/depot_tools.git"
+commit = "5155865cca5e79641f6f1c731279a428e2aa1b63"
 
 # x86Sim's swift-frontend (setup/swiftfe.rs): swift.org's at this release plus x86Sim's commits on branch x86sim of
 # x86sim/swift, built and published by that repo's "x86Sim swift-frontend" workflow (release swift-<version>-x86sim<N>).

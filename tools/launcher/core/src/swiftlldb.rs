@@ -11,6 +11,7 @@
 //!    24.04 build an older x86Sim installed there and for other distributions on the 24.04 build. The ones the host
 //!    lacks (ldd) come from Ubuntu 24.04's packages, pinned by sha256 (tools/dev/pins.toml [lldb_libs]), into
 //!    <base>/lib, used through LD_LIBRARY_PATH for lldb only.
+use crate::checksum::Sum;
 use crate::aot::repo_root;
 use crate::dev::{dev_home, sdk_bundle};
 use anyhow::{bail, ensure, Context, Result};
@@ -221,8 +222,7 @@ fn install_python(ver: &str, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
             .status()?
             .success();
         ensure!(ok, "Python download failed");
-        let got = crate::ocr::sha256_file(&tgz)?;
-        ensure!(got == sha, "Python download: sha256 {got}, expected {sha}");
+        Sum::sha256(sha)?.check(&tgz)?;
         say(&format!("== swift lldb: unpack into {}", dest.display()));
         ensure!(Command::new("tar").arg("-xzf").arg(&tgz).arg("-C").arg(&tmp).status()?.success(), "unpacking Python failed");
         let src = tmp.join("python");
@@ -305,8 +305,7 @@ fn install_compat(missing: &[String], say: &mut dyn FnMut(&str)) -> Result<Optio
                 .status()?
                 .success();
             ensure!(ok, "downloading {url} failed");
-            let got = crate::ocr::sha256_file(&deb)?;
-            ensure!(got == *sha, "{file}: sha256 {got}, expected {sha}");
+            Sum::sha256(sha)?.check(&deb)?;
             let out = tmp.join(prefix.trim_end_matches('_'));
             std::fs::create_dir_all(&out)?;
             let tar = out.join("data.tar");

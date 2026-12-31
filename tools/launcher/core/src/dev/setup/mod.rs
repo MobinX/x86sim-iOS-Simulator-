@@ -2,6 +2,7 @@
 //! command). Install locations are the ones omarchy-apple-dev used, so nothing is downloaded again.
 use super::{build, load_settings, new_project, save_settings, BuildOpts};
 use super::{command, dev_home, env, home, os_release, os_release_value, pins, sdk_bundle, stream, swift, which, work_dir, SWIFT_VERSION};
+use crate::checksum::Sum;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,20 +50,12 @@ pub fn tc_command(prog: impl AsRef<std::ffi::OsStr>) -> Command {
 
 /// Downloads a pinned file (curl) and checks its SHA-256
 pub fn download(pin: &pins::Pin, to: &Path, say: Say) -> Result<()> {
-    use sha2::Digest;
     let url = pin.url();
-    let want = pin.sha256()?.to_string();
+    let want = Sum::sha256(pin.sha256()?)?;
     let mut c = Command::new("curl");
     c.args(["-fsSL", "--retry", "3", "-o"]).arg(to).arg(&url);
     anyhow::ensure!(stream(c, say)? == 0, "download failed: {url}");
-    let mut h = sha2::Sha256::new();
-    std::io::copy(&mut std::fs::File::open(to)?, &mut h)?;
-    let got = format!("{:x}", h.finalize());
-    if got != want {
-        let _ = std::fs::remove_file(to);
-        anyhow::bail!("checksum mismatch for {url}: {got}, pinned {want}");
-    }
-    Ok(())
+    want.check(to).with_context(|| format!("{url}, pinned in tools/dev/pins.toml"))
 }
 
 /// swift.org's build for the system an os-release text describes (directory, file suffix). A derivative numbers and
@@ -115,11 +108,14 @@ pub fn install_swift(say: &mut dyn FnMut(&str)) -> Result<()> {
     std::fs::create_dir_all(base.join("toolchains"))?;
     if !dest.join("usr/bin/swift").exists() {
         let url = std::env::var("X86SIM_DEV_SWIFT_URL").unwrap_or_else(|_| swift_url());
+        // (a mirror's copy of the same archive: the same checksum)
+        let sum = Sum::sha256(pins::get("swift").sha256.get(f).with_context(|| format!("no pinned checksum for swift.org's {f} build"))?)?;
         let tgz = base.join(format!("{name}.tar.gz"));
         say(&format!("== swift: download {url}"));
         let mut c = Command::new("curl");
         c.args(["-fL", "--retry", "3", "-C", "-", "--progress-bar", "-o"]).arg(&tgz).arg(&url);
         anyhow::ensure!(stream(c, say)? == 0, "download failed");
+        sum.check(&tgz).with_context(|| url.clone())?;
         say(&format!("== swift: unpack into {}", dest.display()));
         let tmp = base.join("toolchains").join(format!(".{name}.tmp"));
         let _ = std::fs::remove_dir_all(&tmp);

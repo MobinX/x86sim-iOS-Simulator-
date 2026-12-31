@@ -20,15 +20,11 @@ fn ddi() -> Result<PathBuf> {
     let pin = pins::get("ddi");
     for (f, sha) in &pin.files {
         let p = dir.join(f);
-        let sum = |p: &Path| -> Option<String> {
-            let mut h = sha2::Sha256::new();
-            std::io::copy(&mut std::fs::File::open(p).ok()?, &mut h).ok()?;
-            Some(format!("{:x}", h.finalize()))
-        };
-        if sum(&p).as_ref() != Some(sha) {
+        let sum = crate::checksum::Sum::sha256(sha)?;
+        if sum.check(&p).is_err() {
             std::fs::create_dir_all(p.parent().unwrap())?;
             run(Command::new("curl").args(["-fsSL", &format!("{}/{f}", pin.url())]).arg("-o").arg(&p))?;
-            anyhow::ensure!(sum(&p).as_ref() == Some(sha), "{}: checksum mismatch, pinned {sha}", p.display());
+            sum.check(&p)?;
         }
     }
     Ok(dir)

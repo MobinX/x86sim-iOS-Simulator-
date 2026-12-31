@@ -481,13 +481,22 @@ fn w(s: &str) -> Vec<String> {
     s.split_whitespace().map(String::from).collect()
 }
 
-fn clone(url: &str, tag: &str, to: &Path, sparse: Option<&[&str]>) -> Result<()> {
+/// URL at TAG. COMMIT: the pinned commit the tag must be at (a tag can be moved); None for the sources of the compiler
+/// that is installed, whose version is not pinned here
+fn clone(url: &str, tag: &str, commit: Option<&str>, to: &Path, sparse: Option<&[&str]>) -> Result<()> {
     let mut c = Command::new("git");
     c.args(["clone", "-q", "--depth", "1"]);
     if sparse.is_some() {
         c.args(["--filter=blob:none", "--sparse"]);
     }
     sh(c.args(["--branch", tag, url]).arg(to))?;
+    if let Some(want) = commit {
+        let head = crate::dev::stdout(Command::new("git").arg("-C").arg(to).args(["rev-parse", "HEAD"])).unwrap_or_default();
+        if head.trim() != want {
+            let _ = std::fs::remove_dir_all(to);
+            bail!("{url}: {tag} is at commit {}, not the pinned {want}", head.trim());
+        }
+    }
     if let Some(dirs) = sparse {
         sh(Command::new("git").arg("-C").arg(to).args(["sparse-checkout", "set"]).args(dirs))?;
     }
@@ -506,10 +515,10 @@ pub fn build_stdlib(say: Say) -> Result<()> {
     let sp = h.join(format!("cache/string-processing-{tag}"));
     say(&format!("== 1. sources for {tag} (Apache-2.0, swiftlang)"));
     if !src.join("stdlib").is_dir() {
-        clone("https://github.com/swiftlang/swift", &tag, &src, Some(&["stdlib", "utils", "include", "cmake"]))?;
+        clone("https://github.com/swiftlang/swift", &tag, None, &src, Some(&["stdlib", "utils", "include", "cmake"]))?;
     }
     if !sp.join("Sources").is_dir() {
-        clone("https://github.com/swiftlang/swift-experimental-string-processing", &tag, &sp, None)?;
+        clone("https://github.com/swiftlang/swift-experimental-string-processing", &tag, None, &sp, None)?;
     }
     for d in ["gen", "log"] {
         std::fs::create_dir_all(out.join(d))?;
@@ -645,14 +654,15 @@ pub fn overlays(say: Say) -> Result<()> {
     let ov = assets().join("nosdk/overlay");
 
     say("== 1. sources");
-    for (repo, t) in &pins::get("oss").tags {
+    let pin = pins::get("oss");
+    for (repo, t) in &pin.tags {
         if !oss.join(repo).join(".git").is_dir() {
-            clone(&format!("https://github.com/apple-oss-distributions/{repo}"), t, &oss.join(repo), None)?;
+            clone(&format!("https://github.com/apple-oss-distributions/{repo}"), t, Some(&pin.commits[repo]), &oss.join(repo), None)?;
         }
     }
     if !s53.join("stdlib").is_dir() {
         let p = pins::get("swift53");
-        clone(&p.repo, &p.version, &s53, Some(&["stdlib/public/Darwin", "stdlib/public/Platform", "stdlib/public/SwiftShims", "test/Inputs/clang-importer-sdk"]))?;
+        clone(&p.repo, &p.version, Some(&p.commit), &s53, Some(&["stdlib/public/Darwin", "stdlib/public/Platform", "stdlib/public/SwiftShims", "test/Inputs/clang-importer-sdk"]))?;
     }
     let src = cache.join(format!("swift-src-{tag}"));
     anyhow::ensure!(src.join("utils").is_dir(), "the swift source tree is missing: the standard library step first");

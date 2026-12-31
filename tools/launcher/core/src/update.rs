@@ -152,8 +152,7 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
         anyhow::ensure!(out.status.success(), "couldn't fetch SHA256SUMS");
         let sums = String::from_utf8_lossy(&out.stdout);
         let want = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| n.trim() == rel.asset_name).map(|(h, _)| h.to_string())).context("SHA256SUMS doesn't list the AppImage")?;
-        let got = crate::ocr::sha256_file(&part)?;
-        anyhow::ensure!(got == want, "checksum mismatch (got {got}, expected {want})");
+        crate::checksum::Sum::sha256(&want)?.check(&part)?;
         Ok(sums.into_owned())
     })();
     let sums = match check {

@@ -61,9 +61,17 @@ apt-get install -y -q --no-install-recommends \
 	zstd libglib2.0-bin \
 	libzstd-dev zlib1g-dev libvulkan1
 if ! command -v clang-$LLVM_VERSION >/dev/null; then
-	curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
-	bash /tmp/llvm.sh "$LLVM_VERSION"
-	apt-get install -y -q --no-install-recommends lld-$LLVM_VERSION llvm-$LLVM_VERSION-dev libclang-$LLVM_VERSION-dev
+	# apt.llvm.org's own llvm.sh is not run (a script fetched as it is that day, as root): its repository is added here,
+	# and apt checks its packages with its signing key, pinned (6084F3CF814B57C1CF12EFD515CF4D18AF4F7421) and trusted
+	# for this repository alone
+	KEY=/etc/apt/keyrings/apt.llvm.org.asc
+	mkdir -p /etc/apt/keyrings
+	curl -fsSL --retry 3 -o "$KEY" https://apt.llvm.org/llvm-snapshot.gpg.key
+	echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $KEY" | sha256sum -c --quiet || { rm -f "$KEY"; echo "deps: apt.llvm.org's key is not the pinned one" >&2; exit 1; }
+	. /etc/os-release
+	echo "deb [signed-by=$KEY] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_VERSION main" > /etc/apt/sources.list.d/llvm.list
+	apt-get update -q
+	apt-get install -y -q --no-install-recommends clang-$LLVM_VERSION lldb-$LLVM_VERSION clangd-$LLVM_VERSION lld-$LLVM_VERSION llvm-$LLVM_VERSION-dev libclang-$LLVM_VERSION-dev
 fi
 for t in clang clang++ ld.lld ld64.lld llvm-ar llvm-nm llvm-ranlib llvm-strip llvm-objcopy llvm-config lld; do
 	[ -x /usr/bin/$t-$LLVM_VERSION ] && ln -sfn /usr/bin/$t-$LLVM_VERSION /usr/local/bin/$t

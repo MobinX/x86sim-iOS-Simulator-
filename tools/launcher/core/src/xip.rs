@@ -53,7 +53,12 @@ struct Checksum {
 }
 
 /// A xar archive's table of contents (its top-level members), `r` read forward to the heap's start
-fn toc(mut r: impl Read) -> Result<Vec<File>> {
+fn toc(r: impl Read) -> Result<Vec<File>> {
+    parse_toc(&raw_toc(r)?)
+}
+
+/// The table of contents as it is stored, compressed
+fn raw_toc(mut r: impl Read) -> Result<Vec<u8>> {
     let mut h = [0u8; 28];
     r.read_exact(&mut h).context("not a .xip / .pkg (xar) archive")?;
     ensure!(&h[..4] == b"xar!", "not a .xip / .pkg (xar) archive");
@@ -61,17 +66,25 @@ fn toc(mut r: impl Read) -> Result<Vec<File>> {
     skip(&mut r, hsize.saturating_sub(28))?;
     let mut toc = vec![0u8; u64::from_be_bytes(h[8..16].try_into()?) as usize];
     r.read_exact(&mut toc)?;
+    Ok(toc)
+}
+
+fn parse_toc(toc: &[u8]) -> Result<Vec<File>> {
     let mut xml = String::new();
-    flate2::read::ZlibDecoder::new(&toc[..]).read_to_string(&mut xml).context("the table of contents doesn't decompress")?;
+    flate2::read::ZlibDecoder::new(toc).read_to_string(&mut xml).context("the table of contents doesn't decompress")?;
     let toc: Xar = quick_xml::de::from_str(&xml).context("the table of contents doesn't parse")?;
     Ok(toc.toc.file)
 }
 
-/// Checks a package's Payload against the SHA-1 / SHA-256 / SHA-512 its table of contents gives
-pub fn check_payload(path: &Path) -> Result<()> {
+/// Checks a package of Apple's update catalog: its table of contents against the catalog's Digest (the checksum of the
+/// table as stored, compressed, not of the file: compared on CLTools_macOSNMOS_SDK 142-28105), then its Payload against
+/// the SHA-1 / SHA-256 / SHA-512 that table gives
+pub fn check_package(path: &Path, digest: &crate::checksum::Sum) -> Result<()> {
     use sha2::Digest;
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path).with_context(|| path.display().to_string())?);
-    let files = toc(&mut r)?;
+    let raw = raw_toc(&mut r)?;
+    ensure!(digest.is_of(&raw)?, "{}: the package does not match the catalog's checksum", path.display());
+    let files = parse_toc(&raw)?;
     let d = files.iter().find(|f| f.name == "Payload").and_then(|f| f.data.as_ref()).with_context(|| format!("{}: no Payload", path.display()))?;
     let c = d.archived_checksum.as_ref().with_context(|| format!("{}: no checksum for the Payload", path.display()))?;
     skip(&mut r, d.offset)?;
@@ -521,12 +534,16 @@ pub(crate) mod tests {
         let pkg = dir.join("x.pkg");
         std::fs::write(&pkg, xar(&[("Payload", &pbzx(&cpio(&[("./Library/x", 0o100644, b"y")]), 64))])).unwrap();
         assert_eq!(names(&pkg), (Kind::Pkg, vec![("Library/x".to_string(), 0o100644, b"y".to_vec())]));
-        check_payload(&pkg).unwrap();
+        let digest = crate::checksum::Sum::sha1(&crate::hex(&<sha1::Sha1 as sha1::Digest>::digest(raw_toc(&std::fs::read(&pkg).unwrap()[..]).unwrap()))).unwrap();
+        check_package(&pkg, &digest).unwrap();
+        // whole and consistent, but not the package the catalog names
+        let other = crate::checksum::Sum::sha1(&"0".repeat(40)).unwrap();
+        assert!(check_package(&pkg, &other).unwrap_err().to_string().contains("the catalog's checksum"));
         // a damaged Payload (same size)
         let mut bad = std::fs::read(&pkg).unwrap();
         *bad.last_mut().unwrap() ^= 1;
         std::fs::write(&pkg, &bad).unwrap();
-        assert!(check_payload(&pkg).unwrap_err().to_string().contains("does not match"));
+        assert!(check_package(&pkg, &digest).unwrap_err().to_string().contains("does not match"));
         // hard links: the second name of a file comes without data
         let files = [("./a", 0o100444, &b"same"[..], 7), ("./d/b", 0o100444, b"", 7), ("./c", 0o100644, b"own", 8)];
         std::fs::write(&pkg, xar(&[("Payload", &pbzx(&cpio_ino(&files), 64))])).unwrap();

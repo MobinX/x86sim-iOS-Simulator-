@@ -284,7 +284,7 @@ for the result and any phones to restart.
 - `build/release/appimage.sh`: payload, Darling tree, retail stack (`bin/ikernel`, `fwprep`, `gpu/`, `guest/`,
   `guest-mac/`), pinned tools (ipsw, 7-Zip, rcodesign; sha256 checked), the Web Inspector frontend
   (`build/webinspector.sh`: needs `zstd` and glib's `gresource`, in deps-ubuntu.sh), licenses, Apple-content check,
-  appimagetool (continuous; prints its hash) → `x86sim-<version>-x86_64.AppImage` + `.zsync` + `SHA256SUMS`.
+  appimagetool (pinned, sha256 checked) → `x86sim-<version>-x86_64.AppImage` + `.zsync` + `SHA256SUMS`.
 - `build/release/docker-build.sh`: the same in an `ubuntu:24.04` container with the checkout mounted read-only (local
   check of the CI build).
 - `.github/workflows/build.yml` (reusable): builds only what changed. `build/release/ci.sh keys` gives each component

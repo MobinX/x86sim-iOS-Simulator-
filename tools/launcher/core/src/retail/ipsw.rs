@@ -1,6 +1,7 @@
 //! The members of a restore IPSW, fetched by HTTP range from Apple's CDN (an IPSW is a zip of 10+ GB, a boot needs
 //! three of its members): the zip's directory from its end (zip64 too), each member's local header for where its data
-//! starts, then the data, resumed where an earlier try stopped, and checked against the directory's CRC-32 and size.
+//! starts, then the data, resumed where an earlier try stopped, and checked against the directory's CRC-32 and size, then
+//! against the SHA-256 x86Sim has for it (the directory comes from the same server as the data).
 //! HTTP is curl's, as runtimefetch's.
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
@@ -103,8 +104,8 @@ pub fn directory(cd: &[u8]) -> Vec<Member> {
     v
 }
 
-/// The members `want` (name, compressed size) of the archive at `url`, with the offset of each one's data
-pub fn plan(url: &str, want: &[(&str, u64)]) -> Result<Vec<(Member, u64)>> {
+/// The members `want` (name, compressed size, SHA-256) of the archive at `url`, with the offset of each one's data
+pub fn plan(url: &str, want: &[(&str, u64, &str)]) -> Result<Vec<(Member, u64)>> {
     let total = length(url)?;
     let tail_len = total.min(65536);
     let tail = range(url, total - tail_len, total - 1)?;
@@ -115,7 +116,7 @@ pub fn plan(url: &str, want: &[(&str, u64)]) -> Result<Vec<(Member, u64)>> {
     anyhow::ensure!(size > 0 && size < 16 << 20, "central directory of {size} bytes");
     let all = directory(&range(url, off, off + size - 1)?);
     let mut out = vec![];
-    for (name, csize) in want {
+    for (name, csize, _) in want {
         let m = all.iter().find(|m| m.name == *name).with_context(|| format!("{url} has no {name}"))?;
         anyhow::ensure!(m.csize == *csize && (m.method == 0 || m.method == 8), "{name}: {} bytes, method {} (expected {csize}, stored or deflated)", m.csize, m.method);
         let lh = range(url, m.header, m.header + 29)?;
@@ -143,12 +144,13 @@ fn crc_of(p: &Path) -> Result<u32> {
 
 /// Fetches the members into `dir` (each under its base name, as fwprep install reads them), resuming partial ones;
 /// one already there whole is kept
-pub fn fetch(url: &str, want: &[(&str, u64)], dir: &Path, out: &mut dyn Write) -> Result<()> {
+pub fn fetch(url: &str, want: &[(&str, u64, &str)], dir: &Path, out: &mut dyn Write) -> Result<()> {
     let plan = plan(url, want)?;
-    for (m, data) in plan {
+    for ((m, data), (_, _, sha256)) in plan.into_iter().zip(want) {
+        let sum = crate::checksum::Sum::sha256(sha256)?;
         let base = m.name.rsplit('/').next().unwrap_or(&m.name).to_string();
         let whole = dir.join(&base);
-        if whole.metadata().is_ok_and(|md| md.len() == m.usize) {
+        if whole.metadata().is_ok_and(|md| md.len() == m.usize) && sum.check(&whole).is_ok() {
             writeln!(out, "  {base}: here")?;
             continue;
         }
@@ -189,6 +191,7 @@ pub fn fetch(url: &str, want: &[(&str, u64)], dir: &Path, out: &mut dyn Write) -
             std::fs::remove_file(&part)?;
             bail!("{base}: CRC {crc:#x} / size do not match the archive's ({:#x}); removed, fetch again", m.crc);
         }
+        sum.check(&part)?;
         std::fs::rename(&part, &whole)?;
         writeln!(out, "  {base}: ok")?;
     }

@@ -52,12 +52,28 @@ Do not "fix" these by building or committing them; each is deliberate.
 - **Clean up when the task ends,** including after a failed or abandoned run: delete your `~/scratch/<task>` and
   anything you made in /tmp. Delete only what you created; never clear other people's files in /tmp.
 
-## 4. The app (desktop and browser)
+## 4. Check every download
+
+- **Check every file fetched from the network before anything opens, unpacks or runs it,** against a checksum that is
+  pinned here or that its publisher gives: `checksum::Sum` in Rust (`dev::setup::download` for a pin in
+  `tools/dev/pins.toml`, `runtimefetch::download_asset` for Apple's assets), `sha256sum -c` in scripts.
+- **A mismatch is an error, never a warning,** and removes the file, so the next try does not take it for the good one.
+  So is a missing or unreadable checksum. The right size is not a check.
+- **If you don't know yet what a checksum covers, find out** (download one file and compare) before you write the code.
+- **Pin a version, not "latest" or "continuous",** a git tag with its commit, and another project's GitHub Action by its
+  commit. Never pipe a download into a shell.
+- `tests/ci/arch_lint.py` (rules `download`, `download-into-shell`, `unpinned-action`) fails on a new place that
+  downloads. Listing it there is a claim that it is checked: say what checks it.
+  Why: what is downloaded is unpacked and run on people's computers. A runtime that failed Apple's checksum was only
+  warned about and then unpacked, and stayed on disk for the next try (#1152); the same look found toolchains and a CI
+  tool that were not checked at all.
+
+## 5. The app (desktop and browser)
 
 - **Before any change to `tools/launcher/app` (the GUI), load and follow `.claude/skills/hub-ui/SKILL.md`.** It requires:
   one source for the desktop app and the hub's page, the kit's theme, strict CSP, a test for what a control does.
 
-## 5. Credit the AI models used
+## 6. Credit the AI models used
 
 - **End every commit an AI model helped write with a `Co-Authored-By:` trailer naming the model,** e.g.
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -73,7 +89,7 @@ Do not "fix" these by building or committing them; each is deliberate.
 - **Don't hold or chase contributors' pull requests for it.** One without the credit is reviewed and merged as usual;
   reviewers note it to the maintainer, not in the pull request.
 
-## 6. Start from Apple's simulator
+## 7. Start from Apple's simulator
 
 - **x86Sim aims to behave the way Apple's simulator does.** For every issue and pull request, the first question is:
   what does Apple's simulator do here?
@@ -85,9 +101,9 @@ Do not "fix" these by building or committing them; each is deliberate.
   Why: matching Apple keeps x86Sim predictable for the people who test their apps on it, and naming the purpose of
   each difference keeps the project from growing features nobody asked for.
 
-## 7. Reuse before you build
+## 8. Reuse before you build
 
-- **Before adding a helper, type, knob or mechanism, search for the one that already does the job** (section 8 is the
+- **Before adding a helper, type, knob or mechanism, search for the one that already does the job** (section 9 is the
   map), and reuse or extend it. Name what you searched for in the pull request ("Fit" in the template).
   Why: most rejected code re-implemented something the codebase already had (five process-identity helpers, two
   cgroup readers, two device lookups) or put it in the wrong layer.
@@ -109,7 +125,7 @@ Do not "fix" these by building or committing them; each is deliberate.
 - **Fill in the pull request template** (`.github/pull_request_template.md`) completely: what and why, fit, tested,
   docs, AI credit.
 
-## 8. Where things live (read before adding code)
+## 9. Where things live (read before adding code)
 
 Most new code duplicates something already here, or lands in the wrong layer. Before writing a helper, grep for its
 job and check the tables below. If a helper is close but not quite right, extend it. Don't add a second one beside it.
@@ -177,6 +193,7 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 | Python's forms (what the ported tools wrote) | `dev/py.rs`: `repr_f64`, `fmt_g`, `repr_str`, `json` (`json.dumps`); `dev/pypath.rs`: `os.path` on strings (`join`, `normpath`, `relpath`, …) and `shlex` (`split`, `quote`); `dev/pyplist.rs` (plistlib) | Another float repr, json.dumps or string path joiner |
 | Xcode's version | `dev::ship::stamp::xcode_version` (the SDK's version.plist, else XCODE_VERSION / XCODE_BUILD), `xcode_or_default`, `dt_xcode` (DTXcode) | Reading `*.xtoolsdk.version.plist` again |
 | JSON / plist | `json::print`, `json::value` (outputs with a `schema` field); plist files: `mksimdevice::{read_dict, load_dict, write_xml, write_binary, xml, sorted}` (the plist crate's layout, keys sorted: device files, `plutil`); a dev tool's output as Python's plistlib lays it out: `dev::pyplist` (`V`, `V::from(&plist::Value)`, `xml`, `binary`, `write_xml`); the bplist00 encoding of a byte-exact writer (Foundation's, plistlib's): `dev::bplist`; WebInspector's wire: `rwi::bplist_*` | Ad-hoc `to_string_pretty` for a documented output; another `plist::Value::from_file(..).into_dictionary()` helper; a hand-written plist XML or bplist writer |
+| A download's checksum | `checksum::Sum` (`sha256` / `sha1` / `sha512` from hex, `of_asset` for Apple's MobileAssets; `check(file)` removes one that does not match) | Hashing by hand, comparing sizes |
 | Logging | `log::init(component)`, `log::component`, `log::to_file`, then `tracing` macros; `logs.rs` for a phone's live log tail | `eprintln!` debug output, a log macro of your own |
 | Paths, temp files | `aot::repo_root()`, `aot::scratch()` (never /tmp), `rundir::run_dir()` (sockets, rings), `limits::state_dir()` | `env::temp_dir()`, `/tmp` |
 | Files, time | `fsx.rs`: `copy_tree(src, dst, How)` (`cp -a`; `How`: follow links, Xcode's user-writable copy, names to skip), `mtime` / `mtime_secs`, `read` (text or "") / `text` (None when unreadable), `which` / `which_in` (`command -v`; `dev::which` on the dev tools' PATH), `is_exe`; `crate::now()` (Unix seconds, f64) / `now_s()` (u64), `crate::secs(SystemTime)`, `crate::hex` | Another directory copy, `fn now()`, `fn mtime`, `fn read(p) -> String` or PATH walk |
@@ -220,18 +237,18 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 - **Reading a file as it grows (a log, a reply):** check `logs::complete_lines` (whole lines, a partial one kept) and
   `openurl::Answers` (a reply in the openurl log).
 
-## 9. Reviewing pull requests
+## 10. Reviewing pull requests
 
 When you review a pull request (yours or anyone's), in this order:
 
 1. **Apple's simulator first:** does Apple's simulator behave this way? If so, does the change match it? If not, is
-   the purpose clear and worth it, and is it in `docs/PARITY.md` (section 6)?
+   the purpose clear and worth it, and is it in `docs/PARITY.md` (section 7)?
 2. **Fit:** for each new function, type, knob, module or binary, find what already does that job and its
-   canonical home (section 8). Duplicates and wrong layers are findings; when salvaging, move or dedupe them.
-3. **Lean (section 7):** a new dependency where a small part would do, two dependencies for one job, dead code left
+   canonical home (section 9). Duplicates and wrong layers are findings; when salvaging, move or dedupe them.
+3. **Lean (section 8):** a new dependency where a small part would do, two dependencies for one job, dead code left
    behind or added, and tests that guard nothing are findings.
 4. **Security:** process kills by pattern or the wrong PID namespace, privilege, `unsafe`, parsing of untrusted input,
-   paths, downloads without pins, binaries not built by the project's scripts.
+   paths, downloads without a check (section 4), binaries not built by the project's scripts.
 5. **Test for real** with x86Sim's own tools, before and after (a phone, a build, `x86sim test`), not only CI.
 6. **Docs:** workarounds in `docs/WORKAROUNDS.md`, knobs documented, the user-facing docs updated.
 7. **Large or broad changes** (a new knob, module, service, committed binary or file format, a boot, jetsam or pool

@@ -51,7 +51,11 @@ while [ $# -gt 0 ]; do
 			rm -rf "${proj:?}/Packages/$1"; shift ;;
 		--pkg) python3 -I -c 'import json,sys; p=sys.argv[1]; m=json.load(open(p)); n,v=sys.argv[2].split("@"); m["dependencies"][n]=v; json.dump(m, open(p, "w"), indent=2)' "$proj/Packages/manifest.json" "${1:?}"; shift ;;
 		--embed) rm -rf "${proj:?}/Packages/${1%@*}" && mkdir -p "$proj/Packages/${1%@*}"
-			curl -sfL --retry 3 "https://download.packages.unity.com/${1%@*}/-/${1%@*}-${1#*@}.tgz" | tar xz -C "$proj/Packages/${1%@*}" --strip-components 1; shift ;;
+			tgz=$(mktemp)
+			sum=$(curl -sfL --retry 3 "https://packages.unity.com/${1%@*}" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["versions"][sys.argv[1]]["dist"]["shasum"])' "${1#*@}")
+			curl -sfL --retry 3 -o "$tgz" "https://download.packages.unity.com/${1%@*}/-/${1%@*}-${1#*@}.tgz"
+			echo "$sum  $tgz" | sha1sum -c --quiet || { rm -f "$tgz"; echo "unity-prep: $1 does not match the registry's checksum" >&2; exit 1; }
+			tar xzf "$tgz" -C "$proj/Packages/${1%@*}" --strip-components 1; rm -f "$tgz"; shift ;;
 		--define) python3 -I - "$proj/ProjectSettings/ProjectSettings.asset" "${1:?}" <<'EOP'
 import re, sys
 p, sym = sys.argv[1], sys.argv[2]

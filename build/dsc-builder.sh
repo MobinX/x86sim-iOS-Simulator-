@@ -50,7 +50,7 @@ fetch() {  # <url> <file> <sha256>
 		curl -fsSL --retry 3 --retry-all-errors -o "$DLD/$2.part" "$1" && mv "$DLD/$2.part" "$DLD/$2"
 	fi
 	h=$(sha256sum "$DLD/$2" | cut -d' ' -f1)
-	[ "$h" = "$3" ] || { echo "dsc-builder: $2: sha256 $h, expected $3" >&2; exit 1; }
+	[ "$h" = "$3" ] || { rm -f "$DLD/$2"; echo "dsc-builder: $2: sha256 $h, expected $3" >&2; exit 1; }
 }
 
 XNU="https://raw.githubusercontent.com/apple-oss-distributions/xnu/$XNU_TAG"

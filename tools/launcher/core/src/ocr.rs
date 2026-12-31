@@ -9,7 +9,7 @@
 //! the line is tall (two buttons side by side are two phrases), with their boxes in the picture's pixels.
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -32,14 +32,6 @@ pub fn models_dir() -> PathBuf {
     base.join("x86sim/ocr")
 }
 
-pub fn sha256_file(p: &Path) -> Result<String> {
-    use sha2::Digest;
-    let mut f = std::fs::File::open(p)?;
-    let mut h = sha2::Sha256::new();
-    std::io::copy(&mut f, &mut h)?;
-    Ok(crate::hex(&h.finalize()))
-}
-
 /// The models on disk, downloaded (curl, as setup fetches everything else) and checked the first time
 pub fn ensure_models() -> Result<Vec<PathBuf>> {
     let dir = models_dir();
@@ -54,7 +46,8 @@ pub fn ensure_models() -> Result<Vec<PathBuf>> {
             out.push(p);
             continue;
         }
-        if !p.exists() || sha256_file(&p)? != sum {
+        let want = crate::checksum::Sum::sha256(sum)?;
+        if !p.exists() || want.check(&p).is_err() {
             let url = match &base {
                 Some(b) => format!("{}/{name}", b.trim_end_matches('/')),
                 None => url.to_string(),
@@ -65,11 +58,7 @@ pub fn ensure_models() -> Result<Vec<PathBuf>> {
                 let _ = std::fs::remove_file(&part);
                 bail!("OCR: could not download its model {name} from {url} (offline?). Fetch it once by hand into {} (SHA-256 {sum}), or set X86SIM_OCR_MODELS_URL to a mirror", dir.display());
             }
-            let got = sha256_file(&part)?;
-            if got != sum {
-                let _ = std::fs::remove_file(&part);
-                bail!("OCR: {name} from {url} has SHA-256 {got}, expected {sum}");
-            }
+            want.check(&part).with_context(|| format!("OCR: {name} from {url}"))?;
             std::fs::rename(&part, &p)?;
         }
         let _ = std::fs::write(&ok, sum);
