@@ -298,6 +298,26 @@ their library:
 D=~/.local/share/x86sim/dozen; cp -p $D/libvulkan_dzn.so.pre-dualsrc $D/.l && mv -f $D/.l $D/libvulkan_dzn.so && cp -p $D/SOURCE.pre-dualsrc $D/SOURCE
 ```
 
+## Apple's image networks
+
+A firmware has some of Apple's networks for the Neural Engine alone, without the weights the CPU or the GPU would
+compute with, and nothing here runs the Neural Engine's form. Without them Vision's image classification, saliency,
+feature prints, accurate text recognition, face landmarks and face quality answer with an error, among others. An iOS
+simulator's runtime has most of them whole. So a boot of an iPhone or iPad copies the missing weights into the prepared
+firmware from an iOS runtime that is installed on this computer (`x86sim runtime list`), once for all devices of the
+firmware (core `retail/models.rs`): 21 networks, 160 MB, from iOS 27.2 for an iPhone 14 on 27.3.1. They are Apple's
+files: x86Sim neither has nor ships them, and they stay in `runtimes/`.
+
+The boot's log says what it did:
+
+- `retail: 21 of Apple's image networks copied ...`: they are there from now on, also after the runtime is deleted.
+- `retail: 30 of Apple's image networks are for the Neural Engine alone ...`: these are missing, and why. All else
+  works. Without a runtime, install one for iOS 27 and start the device again. With one, a few stay that no runtime has.
+
+Under WSL 2 the GPU gives right results only with a Dozen that has x86sim/mesa#20 and #21 (commit `4eec14a` or newer of
+its `x86sim` branch, [how to build it](../REPOS.md)). With an older one, classification names things that are not in
+the picture, and faces are found a little beside where they are. The CPU's results are right with any.
+
 ## Saved translations
 
 ikernel's `--jit-cache <scratch>/retail-jc-<firmware>-gpu|cpu` is on by default (`X86SIM_RETAIL_JITCACHE=0`: off).

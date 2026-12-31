@@ -470,6 +470,21 @@ pub fn run(dir: &Path) -> Result<i32> {
             eprintln!("retail: the system log's texts: {e:#}");
         }
     }
+    if fw.driver == super::Driver::Phone {
+        let runtimes: Vec<std::path::PathBuf> = crate::devices::runtimes("ios").iter().rev().map(crate::devices::Runtime::root).collect();
+        match super::models::ensure(&fw.root(), &runtimes) {
+            Ok((copied, missing)) => {
+                if copied > 0 {
+                    eprintln!("retail: {copied} of Apple's image networks copied from the iOS simulator's runtime");
+                }
+                if !missing.is_empty() {
+                    let why = if runtimes.is_empty() { "no iOS simulator runtime is installed to copy them from".into() } else { format!("no installed iOS simulator runtime has them: {}", missing.join(", ")) };
+                    eprintln!("retail: {} of Apple's image networks are for the Neural Engine alone, requests that need them fail; {why}", missing.len());
+                }
+            }
+            Err(e) => eprintln!("retail: Apple's image networks: {e:#}"),
+        }
+    }
     let camera = fw.driver == super::Driver::Phone && super::camera::wanted(dir);
     if !camera {
         super::camera::remove(&p.upper);
