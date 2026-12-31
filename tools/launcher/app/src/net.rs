@@ -37,6 +37,16 @@ pub fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// A packet's kind (HEAD)
+pub fn kind(p: &Packet) -> u8 {
+    imp::part(p, 0, 1).first().copied().unwrap_or(0)
+}
+
+/// A packet without its header
+pub fn payload(p: &Packet) -> Vec<u8> {
+    imp::part(p, HEAD, usize::MAX)
+}
+
 pub use imp::*;
 
 #[cfg(not(target_family = "wasm"))]
@@ -48,6 +58,11 @@ mod imp {
     use tungstenite::{Message, WebSocket, protocol::Role};
 
     pub type Packet = Vec<u8>;
+
+    pub(super) fn part(p: &Packet, from: usize, to: usize) -> Vec<u8> {
+        p.get(from..to.min(p.len())).unwrap_or_default().to_vec()
+    }
+
     static HUB: OnceLock<(String, String)> = OnceLock::new();
 
     pub fn set_hub(url: String, token: String) {
@@ -58,7 +73,31 @@ mod imp {
         HUB.get().map_or(("127.0.0.1:7380", ""), |h| (&h.0, &h.1))
     }
 
+    /// `path` as an address with the token, for what opens outside the app
+    pub fn with_token(path: &str) -> String {
+        let (host, token) = hub();
+        let t = if token.is_empty() { String::new() } else { format!("{}t={}", if path.contains('?') { "&" } else { "?" }, enc(token)) };
+        format!("http://{host}{path}{t}")
+    }
+
+    /// A file of the hub's
+    pub fn file(path: String, cx: &App) -> Task<Result<Vec<u8>, String>> {
+        cx.background_executor().spawn(async move { bytes(&path) })
+    }
+
+    /// What the hub answers to `GET path`, a file for one
+    pub fn bytes(path: &str) -> Result<Vec<u8>, String> {
+        ask(path, None).and_then(|(ok, b)| if ok { Ok(b) } else { Err(String::from_utf8_lossy(&b).into()) })
+    }
+
     fn call(path: &str, body: Option<Value>) -> Result<Value, String> {
+        let (ok, b) = ask(path, body)?;
+        let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+        if ok { Ok(v) } else { Err(v["error"].as_str().map_or_else(|| "the hub refused it".into(), String::from)) }
+    }
+
+    /// One request: whether it was done, the answer's body
+    fn ask(path: &str, body: Option<Value>) -> Result<(bool, Vec<u8>), String> {
         let (host, token) = hub();
         let mut s = TcpStream::connect(host).map_err(|e| format!("the hub ({host}): {e}"))?;
         let auth = if token.is_empty() { String::new() } else { format!("Authorization: Bearer {token}\r\n") };
@@ -68,15 +107,24 @@ mod imp {
         s.read_to_end(&mut r).map_err(|e| e.to_string())?;
         let at = r.windows(4).position(|w| w == b"\r\n\r\n").ok_or("the hub's answer is cut off")?;
         let ok = r.get(9..12).is_some_and(|c| c[0] == b'2');
-        let v: Value = serde_json::from_slice(&r[at + 4..]).unwrap_or(Value::Null);
-        if ok { Ok(v) } else { Err(v["error"].as_str().map_or_else(|| String::from_utf8_lossy(&r[..r.len().min(40)]).into(), String::from)) }
+        Ok((ok, r.split_off(at + 4)))
     }
 
     pub fn request(path: String, body: Option<Value>, cx: &App) -> Task<Result<Value, String>> {
         cx.background_executor().spawn(async move { call(&path, body) })
     }
 
-    pub struct Socket(std::sync::mpsc::Sender<String>, TcpStream);
+    #[derive(Clone)]
+    pub struct Say(std::sync::mpsc::Sender<Message>);
+
+    impl Say {
+        /// the microphone's next 10 ms (core share/audio.rs)
+        pub fn mic(&self, b: Vec<u8>) {
+            let _ = self.0.send(Message::binary([&[5], &b[..]].concat()));
+        }
+    }
+
+    pub struct Socket(Say, TcpStream);
 
     impl Socket {
         pub fn open(path: &str, (n, tx): (u64, UnboundedSender<(u64, Ev)>)) -> Option<Socket> {
@@ -103,18 +151,21 @@ mod imp {
                 }
                 let _ = tx.unbounded_send((n, Ev::Closed));
             });
-            let (say, said) = std::sync::mpsc::channel::<String>();
+            let (say, said) = std::sync::mpsc::channel::<Message>();
             std::thread::spawn(move || {
                 for m in said {
-                    if w.send(Message::text(m)).is_err() {
+                    if w.send(m).is_err() {
                         break;
                     }
                 }
             });
-            Some(Socket(say, s))
+            Some(Socket(Say(say), s))
         }
         pub fn send(&self, v: &Value) {
-            let _ = self.0.send(v.to_string());
+            let _ = self.0.0.send(Message::text(v.to_string()));
+        }
+        pub fn say(&self) -> Say {
+            self.0.clone()
         }
     }
 
@@ -133,6 +184,11 @@ mod imp {
 
     pub type Packet = js_sys::ArrayBuffer;
 
+    pub(super) fn part(p: &Packet, from: usize, to: usize) -> Vec<u8> {
+        js_sys::Uint8Array::new(p).subarray(from as u32, to.min(p.byte_length() as usize) as u32).to_vec()
+    }
+
+
     fn window() -> web_sys::Window {
         web_sys::window().expect("window")
     }
@@ -148,6 +204,21 @@ mod imp {
             }
             None => store.and_then(|s| s.get_item("x86sim_t").ok().flatten()).unwrap_or_default(),
         }
+    }
+
+    pub fn with_token(path: &str) -> String {
+        let t = token();
+        if t.is_empty() { path.into() } else { format!("{path}{}t={}", if path.contains('?') { "&" } else { "?" }, enc(&t)) }
+    }
+
+    pub fn file(path: String, cx: &App) -> Task<Result<Vec<u8>, String>> {
+        cx.spawn(async move |_| {
+            let get = async {
+                let r: web_sys::Response = JsFuture::from(window().fetch_with_str(&with_token(&path))).await?.unchecked_into();
+                Ok::<_, JsValue>(js_sys::Uint8Array::new(&JsFuture::from(r.array_buffer()?).await?).to_vec())
+            };
+            get.await.map_err(|e| format!("{e:?}"))
+        })
     }
 
     async fn call(path: String, body: Option<Value>) -> Result<Value, JsValue> {
@@ -170,6 +241,15 @@ mod imp {
 
     pub fn request(path: String, body: Option<Value>, cx: &App) -> Task<Result<Value, String>> {
         cx.spawn(async move |_| call(path, body).await.map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}"))))
+    }
+
+    #[derive(Clone)]
+    pub struct Say(web_sys::WebSocket);
+
+    impl Say {
+        pub fn mic(&self, b: Vec<u8>) {
+            let _ = self.0.send_with_u8_array(&[&[5], &b[..]].concat());
+        }
     }
 
     pub struct Socket(web_sys::WebSocket, Vec<Box<dyn std::any::Any>>);
@@ -197,6 +277,9 @@ mod imp {
         }
         pub fn send(&self, v: &Value) {
             let _ = self.0.send_with_str(&v.to_string());
+        }
+        pub fn say(&self) -> Say {
+            Say(self.0.clone())
         }
     }
 

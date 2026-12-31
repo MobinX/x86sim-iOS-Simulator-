@@ -26,12 +26,13 @@ mod imp {
     pub struct Picture {
         now: Option<Arc<RenderImage>>,
         size: (u32, u32),
+        n: u32,
         say: Box<dyn Fn(Say)>,
     }
 
     impl Picture {
         pub fn new(say: impl Fn(Say) + 'static) -> Picture {
-            Picture { now: None, size: (0, 0), say: Box::new(say) }
+            Picture { now: None, size: (0, 0), n: 0, say: Box::new(say) }
         }
         pub fn packet(&mut self, mut p: Packet, cx: &mut App) {
             let Some(h) = Head::of(&p).filter(|h| h.kind == 6) else { return };
@@ -41,6 +42,7 @@ mod imp {
             if let Some(old) = self.now.replace(new) {
                 cx.drop_image(old, None);
             }
+            self.n += 1;
             if self.size != (h.w, h.h) {
                 self.size = (h.w, h.h);
                 (self.say)(Say::Size(h.w, h.h));
@@ -57,6 +59,10 @@ mod imp {
         }
         pub fn reset(&mut self) {
             self.size = (0, 0);
+        }
+        /// frames shown so far
+        pub fn count(&self) -> u32 {
+            self.n
         }
     }
 }
@@ -82,6 +88,10 @@ mod imp {
         fn reset(this: &Video);
         #[wasm_bindgen(method)]
         fn close(this: &Video);
+        #[wasm_bindgen(method)]
+        fn record(this: &Video, on: bool, name: &str) -> bool;
+        #[wasm_bindgen(method, getter)]
+        fn n(this: &Video) -> u32;
     }
 
     pub struct Picture {
@@ -113,6 +123,12 @@ mod imp {
         }
         pub fn reset(&mut self) {
             self.video.reset();
+        }
+        pub fn count(&self) -> u32 {
+            self.video.n()
+        }
+        pub fn record(&self, on: bool, name: &str) -> bool {
+            self.video.record(on, name)
         }
     }
 

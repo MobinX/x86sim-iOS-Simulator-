@@ -11,7 +11,7 @@ fn main() {
         }
     }
     x86sim_app::net::set_hub(hub, token);
-    x86sim_app::run(gpui_kit::application().with_assets(x86sim_app::assets::Icons), device);
+    x86sim_app::run(gpui_kit::application().with_assets(x86sim_app::assets::Icons), device, false);
 }
 
 #[cfg(target_family = "wasm")]

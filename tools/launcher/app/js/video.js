@@ -10,7 +10,7 @@ export class Video {
     this.ctx = c.getContext("2d", { alpha: false, desynchronized: !location.search.includes("nodesync") });
     this.off = new AbortController();
     for (const [t, f] of Object.entries({ pointerdown: this.down, pointermove: this.move, pointerup: this.up, pointercancel: this.up })) document.addEventListener(t, f, { capture: true, passive: false, signal: this.off.signal });
-    window.__x86simVideo = this;
+    window.__x86simVideo ??= this;
   }
   place(x, y, w, h, r, live) {
     const s = this.canvas.style;
@@ -78,5 +78,15 @@ export class Video {
     if (this.mode === "one") this.one("up", this.at(e)); else if (this.mode === "two" && this.pts.size === 2) this.two("up");
     this.pts.delete(e.pointerId); this.mode = this.pts.size === 0 ? null : "lifted";
   };
+  record(on, name) {
+    if (!on) { this.name = name; this.rec?.stop(); this.rec = null; return true; }
+    const type = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t));
+    if (!type) return false;
+    const parts = [], rec = (this.rec = new MediaRecorder(this.canvas.captureStream(60), { mimeType: type, videoBitsPerSecond: 8e6 }));
+    rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    rec.onstop = () => { const u = URL.createObjectURL(new Blob(parts, { type: "video/webm" })), a = document.createElement("a"); a.href = u; a.download = this.name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 10000); };
+    rec.start(1000);
+    return true;
+  }
   close() { this.off.abort(); this.reset(); this.canvas.remove(); }
 }

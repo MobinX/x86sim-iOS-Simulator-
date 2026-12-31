@@ -1,20 +1,68 @@
 //! One device's screen: its socket (core share/server.rs `session`), the picture, the mouse, wheel and keys on it
+use crate::host::{self, Recording, Sound};
 use crate::input::{self, Drag, Keys};
 use crate::net::{self, Ev, Socket};
 use crate::picture::{Picture, Say};
 use futures::{StreamExt, channel::mpsc::UnboundedSender};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{ActiveTheme, Sizable, button::Button, v_flex};
 use gpui_kit::{prelude::*, *};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
+use web_time::Instant;
 use x86sim_hubapi::Phone;
 
 /// The bezel round the picture
 const BEZEL: f32 = 6.0;
 
+/// A frame drawn over the picture by the Accessibility Inspector: left, top, width, height as parts of it
+#[derive(Clone)]
+pub struct AxBox {
+    pub at: [f32; 4],
+    pub color: Hsla,
+    pub label: String,
+}
+
+/// How the stream is asked for, as chosen in Sound and stream
+#[derive(Clone)]
+pub struct Stream {
+    pub quality: String,
+    pub codec: String,
+    pub fps: String,
+}
+
+/// An agent's touch (core acts.rs): its fingers from where to where, for how long
+struct Act {
+    at: Instant,
+    fingers: Vec<[f32; 4]>,
+    ms: u64,
+}
+
 pub struct Screen {
+    /// the paired device beside another: smaller, its room given
+    small: bool,
+    /// this viewer may start it
+    pub can_start: bool,
+    pub stream: Stream,
+    pub volume: f32,
+    pub sound: Sound,
+    pub sound_on: bool,
+    pub mic_on: bool,
+    recording: Option<Recording>,
+    /// Tab goes to the device until the screen loses the focus
+    pub send_tab: bool,
+    /// the mouse drives an iPad's pointer
+    pub pointer: bool,
+    /// the inspector is on: the pointer picks elements, touches wait
+    pub ax_live: bool,
+    pub ax_boxes: Vec<AxBox>,
+    pub ax_at: Option<(f32, f32, bool)>,
+    acts: Vec<Act>,
+    /// the link that let us in has ended
+    gone: bool,
+    /// what an agent did last, for a few seconds
+    pub did: Option<(Instant, String)>,
     pub id: String,
     pub hello: Value,
     pub state: Value,
@@ -31,6 +79,10 @@ pub struct Screen {
     drag: Option<Drag>,
     /// where the picture was last painted
     at: Rc<Cell<Bounds<Pixels>>>,
+    /// where the stage around it begins (lib.rs)
+    pub stage: Rc<Cell<Pixels>>,
+    /// where its room begins
+    room: Rc<Cell<Point<Pixels>>>,
     scale: Cell<f32>,
     tx: UnboundedSender<(u64, Ev)>,
 }
@@ -38,9 +90,12 @@ pub struct Screen {
 /// Something to tell the person
 pub struct Told(pub String);
 impl EventEmitter<Told> for Screen {}
+/// Start was pressed on a device that is off (or: get its version)
+pub struct Wanted;
+impl EventEmitter<Wanted> for Screen {}
 
 impl Screen {
-    pub fn new(id: String, cx: &mut Context<Self>) -> Screen {
+    pub fn new(id: String, small: bool, window: &mut Window, cx: &mut Context<Self>) -> Screen {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<(u64, Ev)>();
         let (say, mut said) = futures::channel::mpsc::unbounded::<Say>();
         cx.spawn(async move |this, cx| {
@@ -69,7 +124,7 @@ impl Screen {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
                 let ok = this.update(cx, |s: &mut Screen, cx| {
                     let w = s.want();
-                    if w != 0 && (s.socket.is_none() || (w != s.asked && w == last)) {
+                    if w != 0 && !s.gone && (s.socket.is_none() || (w != s.asked && w == last)) {
                         s.connect(w, cx);
                     }
                     last = w;
@@ -79,7 +134,16 @@ impl Screen {
                 }
             }
         }).detach();
-        Screen { id, hello: Value::Null, state: Value::Null, size: (0, 0), phone: None, socket: None, n: 0, raw: true, asked: 0, picture: Picture::new(move |s| { let _ = say.unbounded_send(s); }), focus: cx.focus_handle(), keys: Keys::default(), drag: None, at: Rc::default(), scale: Cell::new(1.0), tx }
+        let focus = cx.focus_handle();
+        // what is held here is let go when the keys go elsewhere
+        cx.on_blur(&focus, window, |s, _, cx| {
+            s.keys.release().into_iter().for_each(|v| s.send(v));
+            s.send_tab = false;
+            cx.notify();
+        }).detach();
+        let text = |k: &str, d: &str| host::pref(k).as_str().unwrap_or(d).to_string();
+        let stream = Stream { quality: text("quality", "1"), codec: text("codec", "h264"), fps: text("fps", "0") };
+        Screen { small, can_start: false, stream, volume: host::pref("volume").as_f64().unwrap_or(0.8) as f32, sound: Sound::new(), sound_on: false, mic_on: false, recording: None, send_tab: false, pointer: false, ax_live: false, ax_boxes: vec![], ax_at: None, acts: vec![], gone: false, did: None, id, hello: Value::Null, state: Value::Null, size: (0, 0), phone: None, socket: None, n: 0, raw: true, asked: 0, picture: Picture::new(move |s| { let _ = say.unbounded_send(s); }), focus, keys: Keys::default(), drag: None, at: Rc::default(), stage: Rc::default(), room: Rc::default(), scale: Cell::new(1.0), tx }
     }
 
     pub fn set_phone(&mut self, p: &Phone, cx: &mut Context<Self>) {
@@ -113,7 +177,7 @@ impl Screen {
         self.asked = w;
         self.picture.reset();
         let tx = (self.n, self.tx.clone());
-        self.socket = Socket::open(&format!("/ws/{}?codec=h264&w={}&q=1&fps=0{}", net::enc(&self.id), w.max(240), if self.raw { "&raw=1" } else { "" }), tx);
+        self.socket = Socket::open(&format!("/ws/{}?codec={}&w={}&q={}&fps={}{}", net::enc(&self.id), self.stream.codec, w.max(160), self.stream.quality, self.stream.fps, if self.raw && self.stream.codec == "h264" { "&raw=1" } else { "" }), tx);
     }
 
     fn take(&mut self, n: u64, ev: Ev, cx: &mut Context<Self>) {
@@ -121,6 +185,11 @@ impl Screen {
             return;
         }
         match ev {
+            Ev::Packet(p) if matches!(net::kind(&p), 3 | 4) => {
+                if self.sound_on {
+                    self.sound.packet(net::kind(&p), &net::payload(&p), self.volume);
+                }
+            }
             Ev::Packet(p) => {
                 self.picture.packet(p, cx);
                 #[cfg(not(target_family = "wasm"))]
@@ -133,7 +202,23 @@ impl Screen {
             }
             Ev::Text(v) => {
                 match v["t"].as_str().unwrap_or("") {
-                    "hello" => self.hello = v,
+                    "hello" => {
+                        self.hello = v;
+                        if self.sound_on {
+                            self.send(json!({"t": "audio", "on": true, "codec": Sound::codec()}));
+                        }
+                    }
+                    "act" => match v["did"].as_str() {
+                        Some(d) => self.did = Some((Instant::now(), d.into())),
+                        None => {
+                            let f = v["fingers"].as_array().into_iter().flatten().map(|f| std::array::from_fn(|i| f[i].as_f64().unwrap_or(0.0) as f32)).collect();
+                            self.acts.push(Act { at: Instant::now(), fingers: f, ms: v["ms"].as_u64().unwrap_or(0).min(5000) });
+                        }
+                    },
+                    "expired" | "revoked" => {
+                        self.gone = true;
+                        self.socket = None;
+                    }
                     "state" => {
                         let was = self.running();
                         self.state = v;
@@ -174,7 +259,7 @@ impl Screen {
             (w, h) if ((w as f32 / h as f32) / (own.0 / own.1) - 1.0).abs() < 0.02 => own,
             (w, h) => (w as f32, h as f32),
         };
-        let m = 2.0 * (BEZEL + 18.0);
+        let m = 2.0 * (BEZEL + if self.small { 0.0 } else { 18.0 });
         let k = ((f32::from(room.size.width) - m) / w).min((f32::from(room.size.height) - m) / h).max(0.02);
         let s = size(px(w * k), px(h * k));
         Bounds::new(point(room.origin.x + (room.size.width - s.width) / 2., room.origin.y + (room.size.height - s.height) / 2.), s)
@@ -195,6 +280,10 @@ impl Screen {
 
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (p, on) = self.norm(e.position);
+        if self.ax_live {
+            self.ax_at = on.then_some((p.0, p.1, true));
+            return cx.notify();
+        }
         if !on || !self.running() {
             return;
         }
@@ -210,6 +299,7 @@ impl Screen {
         let d = match self.platform().as_str() {
             "tvos" => Drag::Select,
             "xros" => Drag::Gaze,
+            _ if self.pointer => Drag::Gaze,
             _ if e.modifiers.alt => Drag::Pinch(p),
             _ if e.modifiers.shift => Drag::Pan,
             _ => Drag::One,
@@ -218,8 +308,15 @@ impl Screen {
         d.say("down", p).into_iter().for_each(|v| self.send(v));
     }
 
-    fn moved(&mut self, e: &MouseMoveEvent) {
+    fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let (p, on) = self.norm(e.position);
+        if self.ax_live {
+            if on {
+                self.ax_at = Some((p.0, p.1, false));
+                cx.notify();
+            }
+            return;
+        }
         if self.mouse() && self.running() {
             let b = match e.pressed_button { Some(MouseButton::Left) => 1, Some(MouseButton::Right) => 2, Some(_) => 4, None => 0 };
             if on || b != 0 {
@@ -227,7 +324,7 @@ impl Screen {
             }
         } else if let Some(d) = self.drag {
             d.say("move", p).into_iter().for_each(|v| self.send(v));
-        } else if on && self.running() && self.platform() == "xros" {
+        } else if on && self.running() && (self.pointer || self.platform() == "xros") {
             self.send(json!({"t": "pointer", "a": "at", "x": p.0, "y": p.1}));
         }
     }
@@ -243,7 +340,7 @@ impl Screen {
 
     fn wheel(&mut self, e: &ScrollEvent) {
         let (p, on) = self.norm(e.position);
-        if !on || !self.running() || matches!(self.drag, Some(Drag::One | Drag::Pinch(_) | Drag::Pan)) {
+        if !on || self.ax_live || !self.running() || matches!(self.drag, Some(Drag::One | Drag::Pinch(_) | Drag::Pan)) {
             return;
         }
         // GPUI's deltas move the content; the hub takes the browser's, which move the view
@@ -256,14 +353,13 @@ impl Screen {
     }
 
     fn key(&mut self, k: &Keystroke, down: bool, cx: &mut Context<Self>) {
-        if !self.running() || (k.key == "tab" && down) {
+        if !self.running() || (k.key == "tab" && !self.send_tab) || (self.send_tab && k.key == "f6") {
             return;
         }
         cx.stop_propagation();
         if down && (k.modifiers.control || k.modifiers.platform) && k.key == "v" && !k.modifiers.shift {
             if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                self.keys.release().into_iter().for_each(|v| self.send(v));
-                self.send(json!({"t": "text", "s": t}));
+                self.type_text(&t);
             }
             return;
         }
@@ -279,9 +375,118 @@ impl Screen {
         }
     }
 
+    // ---- this viewer's own: sound, microphone, recording, the stream
+
+    pub fn frames(&self) -> u32 {
+        self.picture.count()
+    }
+
+    pub fn set_volume(&mut self, v: f32) {
+        self.volume = v;
+        host::set_pref("volume", v.into());
+    }
+
+    pub fn toggle_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.sound_on;
+        self.sound_on = self.sound.play(on);
+        self.send(json!({"t": "audio", "on": self.sound_on, "codec": Sound::codec()}));
+        if on && !self.sound_on {
+            crate::ui::failed("Nothing to play sound with (pw-cat or pacat)", window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_mic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (on, say) = (!self.mic_on, self.socket.as_ref().map(Socket::say));
+        self.mic_on = self.sound.record(on, move |b| if let Some(s) = &say { s.mic(b) });
+        if !self.mic_on {
+            self.send(json!({"t": "mic", "on": false}));
+            if on {
+                crate::ui::failed("No microphone", window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    pub fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.recording.take() {
+            let said = r.stop(&self.picture);
+            if !said.is_empty() {
+                crate::ui::toast(said, window, cx);
+            }
+        } else {
+            let name = self.phone.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+            match Recording::start(&self.id, host::file_name("video", &name, host::VIDEO), &self.picture) {
+                Ok(r) => self.recording = Some(r),
+                Err(e) => crate::ui::failed(e, window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_stream(&mut self, what: &str, v: &str, cx: &mut Context<Self>) {
+        match what { "quality" => self.stream.quality = v.into(), "codec" => self.stream.codec = v.into(), _ => self.stream.fps = v.into() }
+        host::set_pref(what, v.into());
+        self.connect(self.asked, cx);
+        cx.notify();
+    }
+
+    pub fn set_pointer(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.pointer = on;
+        if !on {
+            self.send(json!({"t": "pointer", "a": "remove"}));
+        }
+        cx.notify();
+    }
+
+    pub fn set_send_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_tab = !self.send_tab;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn type_text(&mut self, s: &str) {
+        self.keys.release().into_iter().for_each(|v| self.send(v));
+        self.send(json!({"t": "text", "s": s}));
+    }
+
+    /// Where the picture with its bezel ends, from the stage's left
+    pub fn edge(&self) -> Pixels {
+        self.at.get().right() - self.stage.get() + px(BEZEL)
+    }
+
+    /// How large the picture is: window pixels a point of the device
+    pub fn scale_of(&self) -> Option<f32> {
+        let pt = &self.phone.as_ref()?.pt;
+        let b = self.at.get().size;
+        let long = f32::from(b.width).max(f32::from(b.height));
+        (pt.len() == 2 && long > 0.0).then(|| long / (pt[0].max(pt[1]) as f32))
+    }
+
+    /// The agents' touches of the moment: rings where their fingers are (true: another frame is wanted)
+    fn paint_acts(&self, at: Bounds<Pixels>, color: Hsla, window: &mut Window) -> bool {
+        for a in &self.acts {
+            let t = a.at.elapsed().as_millis() as f32;
+            let (go, fade) = ((t / a.ms.max(1) as f32).min(1.0), 1.0 - ((t - a.ms as f32) / 500.0).clamp(0.0, 1.0));
+            for [x1, y1, x2, y2] in &a.fingers {
+                let c = point(at.origin.x + at.size.width * (x1 + (x2 - x1) * go), at.origin.y + at.size.height * (y1 + (y2 - y1) * go));
+                let r = px(14. + 8. * (1.0 - fade));
+                window.paint_quad(quad(Bounds::centered_at(c, size(r * 2., r * 2.)), Corners::all(r), color.opacity(0.25 * fade), Edges::all(px(2.)), color.opacity(fade), BorderStyle::Solid));
+            }
+        }
+        !self.acts.is_empty()
+    }
+
     /// What lies over the picture while there is nothing to see
     fn word(&self) -> Option<&'static str> {
         let state = self.phone.as_ref().map(|p| p.state.as_str()).unwrap_or("");
+        if self.gone {
+            return Some("This link has expired");
+        }
         match (self.running(), state) {
             (true, _) if self.size.0 > 0 => None,
             (_, "starting" | "running") => Some("Starting"),
@@ -295,10 +500,15 @@ impl Screen {
 impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.scale.set(window.scale_factor());
-        let (this, ground, live) = (cx.entity(), cx.theme().muted, self.running());
+        self.acts.retain(|a| a.at.elapsed().as_millis() < a.ms as u128 + 500);
+        // fingers on a browser's glass wait while the inspector picks or a dialog is open
+        let live = self.running() && !self.ax_live && !gpui_kit::component::WindowExt::has_active_dialog(window, cx);
+        let (this, ground, ring) = (cx.entity(), cx.theme().muted, cx.theme().primary);
         let corner = self.hello["corner"].as_f64().or(self.phone.as_ref().and_then(|p| p.corner)).unwrap_or(0.0) as f32;
         let long = matches!(self.platform().as_str(), "tvos" | "xros");
         let word = self.word();
+        let dim = word.is_some();
+        let start = self.phone.as_ref().filter(|p| word == Some("Off") && self.can_start && p.fetch.is_none()).map(|p| if p.installed { ("play", "Start".to_string()) } else { ("download", format!("Get {}", p.os)) });
         div()
             .id("screen")
             .size_full()
@@ -306,7 +516,7 @@ impl Render for Screen {
             .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|s, e, w, cx| s.down(e, w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|s, e, w, cx| s.down(e, w, cx)))
-            .on_mouse_move(cx.listener(|s, e, _, _| s.moved(e)))
+            .on_mouse_move(cx.listener(|s, e, _, cx| s.moved(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, e, _, _| s.up(e)))
             .on_mouse_up(MouseButton::Right, cx.listener(|s, e, _, _| s.up(e)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, e, _, _| s.up(e)))
@@ -318,16 +528,42 @@ impl Render for Screen {
                 canvas(|_, _, _| (), move |room, _, window, cx| {
                     let s = this.read(cx);
                     let at = s.fit(room);
-                    s.at.set(at);
+                    if s.at.replace(at) != at {
+                        // what stands beside the picture follows it
+                        let t = this.clone();
+                        window.on_next_frame(move |_, cx| t.update(cx, |_, cx| cx.notify()));
+                    }
+                    s.room.set(room.origin);
                     let side = if long { at.size.width.max(at.size.height) } else { at.size.width.min(at.size.height) };
                     let r = (side * corner).max(px(2.));
-                    s.picture.ground(room, ground, window);
+                    if !s.small {
+                        s.picture.ground(room, ground, window);
+                    }
                     s.picture.paint(at, r, live, window);
                     let b = px(BEZEL);
                     window.paint_quad(quad(at.dilate(b), Corners::all(r + b), transparent_black(), Edges::all(b), rgb(0x18181b), BorderStyle::Solid));
+                    if dim {
+                        window.paint_quad(quad(at, Corners::all(r), black().opacity(0.55), Edges::default(), transparent_black(), BorderStyle::Solid));
+                    }
+                    for x in &s.ax_boxes {
+                        let [l, t, w, h] = x.at;
+                        let o = point(at.origin.x + at.size.width * l, at.origin.y + at.size.height * t);
+                        window.paint_quad(quad(Bounds::new(o, size(at.size.width * w, at.size.height * h)), Corners::all(px(3.)), x.color.opacity(0.12), Edges::all(px(1.5)), x.color, BorderStyle::Solid));
+                    }
+                    if s.paint_acts(at, ring, window) {
+                        window.request_animation_frame();
+                    }
                 })
                 .size_full(),
             )
-            .when_some(word, |d, w| d.child(div().absolute().inset_0().flex().items_center().justify_center().child(div().px_3().py_1().rounded_md().bg(cx.theme().background).text_sm().child(w))))
+            .children(self.ax_boxes.iter().filter(|b| !b.label.is_empty()).map(|b| {
+                let (at, room) = (self.at.get(), self.room.get());
+                div().absolute().left(at.origin.x - room.x + at.size.width * b.at[0]).top((at.origin.y - room.y + at.size.height * b.at[1] - px(18.)).max(px(0.))).px_1().rounded_sm().bg(b.color).text_color(gpui_kit::white()).text_size(px(10.)).whitespace_nowrap().child(b.label.clone())
+            }))
+            .when_some(word, |d, w| {
+                let (at, room) = (self.at.get(), self.room.get());
+                d.child(v_flex().absolute().left(at.origin.x - room.x).top(at.origin.y - room.y).w(at.size.width).h(at.size.height).items_center().justify_center().gap_3().text_sm().text_color(white()).child(w)
+                    .children(start.map(|(i, l)| Button::new("start-here").small().icon(crate::assets::icon(i)).map(|b| if self.small { b.tooltip(l) } else { b.label(l) }).on_click(cx.listener(|_, _, _, cx| cx.emit(Wanted))))))
+            })
     }
 }
