@@ -50,7 +50,6 @@ rm -rf "$P/linux/mtlvk/src" "$P/linux/dsc-builder"
 mkdir -p "$P/linux/mtlvk/target/release" "$P/tools/launcher/target/release"
 cp "$OUT/cargo-mtlvk/release/mtlvk" "$P/linux/mtlvk/target/release/"
 cp "$OUT/cargo-launcher/release/x86sim" "$P/tools/launcher/target/release/"
-cp "$OUT/cargo-app/release/x86sim-app" "$P/tools/launcher/target/release/"
 strip --strip-debug "$P/linux/mtlvk/target/release/mtlvk" "$P/tools/launcher/target/release/"*
 # vrooom for a device's GPU setting "cpu", beside mtlvk (gpus.rs finds it at <mtlvk's dir>/../vrooom): there on every
 # computer, with or without a GPU or a Vulkan driver

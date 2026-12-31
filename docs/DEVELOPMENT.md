@@ -43,9 +43,9 @@ host/       guest-side code (Mach-O, run inside Darling or retail devices): simh
 linux/      native Linux pieces: arm64jit (the JIT host library), mtlvk (Rust, Metal on Vulkan)
 tests/      sample apps and sdkcov (tests/apps), arm64 JIT tests (tests/arm64), Metal (tests/metal: mtlprobe +
             shaders), end-to-end checks through MCP (tests/ax, tests/dev, tests/mcp, tests/share, tests/account),
-            tests/lldb, tests/profile, tests/web/webcov, perf.py; the hub and the app in a browser (tests/hub-web/run.mjs;
-            tests/hub-latency); the app's own tests are in tools/launcher/app (cargo test)
-tools/      launcher/: the hub (app/: the GUI for the desktop and, as WebAssembly, the browser; hubapi: the API types; core: the one program x86sim, whose subcommands
+            tests/lldb, tests/profile, tests/web/webcov, perf.py; the hub page in a browser (tests/hub-web: run.mjs,
+            frames.mjs for every device type's bezel and screen; tests/hub-latency)
+tools/      launcher/: the hub (web/: its page, Rust/Dioxus → WebAssembly; web/hubapi: the API types; core: the one program x86sim, whose subcommands
             include the hub (serve), ctl, aot, mcp and dev); dev/: the dev toolchain's non-Rust files and pins; debug/: core dumps, stacks, stuck processes, Darling install (dinstall.sh);
             count_round.py: the line count of a port round
 build/      build scripts for the host/ and tests/ binaries, run on Linux (mac-build-*.sh keep their names;
@@ -315,9 +315,8 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
 - **Overrides for x86Sim's developers** (a rebuilt or moved piece): `X86SIM_IDEAGENT` (the ideagent binary `x86sim
   test` uses for the IDE session), `X86SIM_DARLING_ROOT` (the Darling tree a prefix is healed from, default
   `$X86SIM_PREFIX/libexec/darling`), `X86SIM_SDKS` (the SDK dir `build/linux-swiftc.sh` and `host/simswt/build.sh`
-  use), `X86SIM_HUB_TOKEN` (the hub token `x86sim open` hands `x86sim-app`), `X86SIM_WEB_TOOLS` (`build/web.sh`'s wasm-bindgen, default `~/.cache/x86sim/web-tools`).
-- **Tests, harnesses and fixtures**: `X86SIM_BIN` (the x86sim the repo's tests run), `X86SIM_BROWSER_ARGS`
-  (more arguments for the browser of `tests/hub-web/run.mjs`), `MTLVK_BIN`
+  use), `X86SIM_WEB_TOOLS` (`build/web.sh`'s pinned Tailwind, default `~/.cache/x86sim/web-tools`).
+- **Tests, harnesses and fixtures**: `X86SIM_BIN` (the x86sim the repo's tests run), `MTLVK_BIN`
   (`tests/metal/run-probe-a64.sh`'s own), `X86SIM_LIMITS_DIR`, `X86SIM_LIMITS_PROC`, `X86SIM_LIMITS_SCAN`,
   `X86SIM_LIMITS_STOP`, `X86SIM_LIMITS_LOAD`, `X86SIM_LIMITS_MEMAVAIL_MB` (limits tests: another state dir, /proc,
   stop command or readings), `X86SIM_RUN_USER_BASE` (another `/run/user`), `X86SIM_MCP_IDLE_FREE_S` (an MCP session's

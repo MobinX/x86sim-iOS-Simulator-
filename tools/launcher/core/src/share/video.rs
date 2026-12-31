@@ -620,7 +620,7 @@ impl Streamer {
                     let Some((ow, oh, fseq, t_ns)) = ring.latest_with(|f, px| {
                         let (ow, oh) = out_size(f.w, f.h, rot, max_w);
                         raw.reserve_exact(HDR_LEN + (ow * oh * 4) as usize);
-                        raw.extend(packet(RAW + kind_add, true, ow, oh, time_us(f.t_ns), &[]));
+                        raw.extend(packet(RAW, true, ow, oh, time_us(f.t_ns), &[]));
                         bgrx_into(f, px, rot, ow, oh, &mut raw);
                         (ow, oh, f.seq, f.t_ns)
                     }) else {

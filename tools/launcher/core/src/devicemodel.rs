@@ -1,15 +1,15 @@
 //! Xcode's 3D device models, as its DeviceHub draws them: V68.usdz is the iPhone Duo (iPhone19,4). They are Apple's:
 //! never committed or shipped with x86Sim. `extract` copies them out of the user's
-//! own Xcode.xip (`x86sim account download-xcode`, `x86sim dev setup sdk --xip` do it) into `dir()`, and the app's 3D
-//! phone (tools/launcher/app: src/duo3d.rs on the desktop, js/duo3d.js in a browser) draws them when they are there;
-//! without them it shows the phone flat.
+//! own Xcode.xip (`x86sim account download-xcode`, `x86sim dev setup sdk --xip` do it) into `dir()`, and the launcher's
+//! 3D phone (gui duo3d) and the web page's (share/web/duo3d.js, served by `x86sim serve`) draw them when they are
+//! there; without them both show the phone flat.
 //!
 //! The model is read with x86Sim's own USD reader (`usd`: only what these models use) and turned into one skinned mesh in the 3D phone's space
 //! (`Model`): inner-screen pixels, x from the hinge (the left half at x < 0), y up, the inner screen at z = 0 facing +z.
 //! Its materials are UsdPreviewSurface's inputs (colours, factors, textures and the uv set each reads), its skeleton a
 //! chain of links along the hinge. The animation has three clips of 1.5 degrees a frame from flat (bend 0) to closed
 //! (bend 180): frames 0..120 the right half folds (the left one holds still, as the 3D phone draws it), 130..250 the
-//! left one, 260..380 both; the app blends the first clip's frames for a hinge angle. Apple's
+//! left one, 260..380 both; the hub page (web/js/duo3d.js) blends the first clip's frames for a hinge angle. Apple's
 //! model puts the outer screen on the left half's back and the cameras on the right half's.
 mod usd;
 
