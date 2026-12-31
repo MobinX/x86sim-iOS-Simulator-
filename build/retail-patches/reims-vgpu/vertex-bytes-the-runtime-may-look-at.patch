@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: designgears <bobby@designgears.com>
-Date: Thu, 31 Dec 2026 11:21:35 -0800
+Date: Thu, 31 Dec 2026 15:53:42 -0800
 Subject: [PATCH] rt platform: the runtime may look at the bytes a committed
  draw reads
 
@@ -14,21 +14,22 @@ Pages that are copied hold those bytes in the copy only once the commit
 copied them in, after the draws are recorded. So a look is answered from
 the pages, with what that copy in will leave in the copy: only for a command
 buffer the guest committed, after each it is committed after, with every
-event it waits for signaled, while none in flight can write a copy, and not
+event it or one before it on its queue waits for signaled, while none in
+flight can write a copy, and not
 of bytes one of its own passes may render into that is not encoded yet.
 
 Upstream-Status: Inappropriate [needs CommandBuffer::set_settled_bytes of x86sim/metal2vulkan]
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../src/core/platform/command.rs              |  10 ++
- .../src/core/platform/resource.rs             |  12 ++
- .../src/rt_platform/command.rs                |  20 +++
- .../src/rt_platform/copied.rs                 | 127 ++++++++++++++-
+ .../src/core/platform/command.rs              |  10 +
+ .../src/core/platform/resource.rs             |  12 +
+ .../src/rt_platform/command.rs                |  20 ++
+ .../src/rt_platform/copied.rs                 | 127 +++++++++-
  .../src/rt_platform/render_pipeline.rs        |   4 +
- .../src/rt_platform/texture.rs                |  11 ++
- .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 148 ++++++++++++++++++
- crates/reims-vgpu/src/graphics/decode/mod.rs  |  12 ++
- 8 files changed, 342 insertions(+), 2 deletions(-)
+ .../src/rt_platform/texture.rs                |  11 +
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 239 ++++++++++++++++++
+ crates/reims-vgpu/src/graphics/decode/mod.rs  |  22 +-
+ 8 files changed, 442 insertions(+), 3 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/command.rs b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
 index c79f159..a7e8925 100644
@@ -127,7 +128,7 @@ index ffa644e..8cda218 100644
      /// from it syncs when its commands may reach unbound memory (`super::copied`, the module's
      /// docs); the first named alone is kept.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index db6c150..5efcb62 100644
+index db6c150..8d133b1 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 @@ -185,6 +185,15 @@
@@ -140,9 +141,9 @@ index db6c150..5efcb62 100644
 +//!   ([`Copied::look`]): only for a command buffer the guest committed, after each it is committed
 +//!   after (`CommandBuffer::settled`), while no command buffer committed whose use can write a
 +//!   copy, this or another of the same pages, is still to be merged back, and not of bytes a pass
-+//!   of its own may render into that is not encoded yet. A guest that writes the
-+//!   bytes between the look and the copy in breaks Metal's rule, which leaves what the GPU reads
-+//!   undefined.
++//!   of its own may render into that is not encoded yet. Only a copy is answered for, whose memory
++//!   no other block of rt's holds. A guest that writes the bytes between the look and the copy in
++//!   breaks Metal's rule, which leaves what the GPU reads undefined.
  //! - **Announced to rt** (rt's `Block::announce_host_writes`, from the copy's take): the host
  //!   writes the copy only in this module's syncs (the copy in, a copy of pages whose GPU writes are
  //!   dropped written from them, one of unchanging pages written again), and each sync tells rt
@@ -340,22 +341,34 @@ index 5ecb548..b1b58d2 100644
      /// where its next use takes its buffer's bytes (`super::tiled`), as one of rt's does.
      fn contents(&self) -> Result<Contents, String> {
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 4a33f15..170108e 100644
+index 4a33f15..ba3526e 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4073,6 +4073,53 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2740,6 +2740,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+         // Those GPU waits hold back none of its records, nor its queue ([`Line`]), and nor do the
+         // fills of caches made at its begin: only an event's wait, or a deferred copy's, does.
+         let (behind, held, whole) = hold(counts, follows || take.pending_wait, compiles);
++        self.queue_waits
++            .replace(Some(Arc::clone(&counts.held_whole)));
+         drop(waiting);
+         // A decode alone over device caches may post its completion at its decode.
+         let ahead = (ahead_at_decode(&take))
+@@ -4073,6 +4075,56 @@ impl<P: Platform> GraphicsDecoder<P> {
              || self.shared.sequencer.holds_up(context)
      }
  
 +    /// Whether the memory the command buffer's next encoder reads is settled
 +    /// ([`CommandBuffer::settled`]): the walk is of its message, which the guest sends as it commits
-+    /// it, and not of a piece sent before ([`super::early`]), whose handle holds no mark; and it
-+    /// could be committed now. A buffer dealt to two threads may not have its encoders before this
++    /// it, and not of a piece sent before ([`super::early`]), whose handle holds no mark; neither it
++    /// nor one before it on its queue waits for an event; and it could be committed now. A buffer
++    /// dealt to two threads may not have its encoders before this
 +    /// one encoded yet: it is settled as it is dealt, where it is known what each of them writes
 +    /// ([`Self::rendered_alone`]).
 +    fn settles(&self) -> bool {
 +        self.dealt_settled.get().unwrap_or_else(|| {
-+            self.mark.get().is_some() && !self.waited.get() && self.may_commit_now()
++            let waits = |waits: &Arc<AtomicUsize>| waits.load(Ordering::Acquire) > 0;
++            let waits = self.waited.get() || self.queue_waits.borrow().as_ref().is_some_and(waits);
++            self.mark.get().is_some() && !waits && self.may_commit_now()
 +        })
 +    }
 +
@@ -397,7 +410,7 @@ index 4a33f15..170108e 100644
      /// Whether the command buffer could be committed now, waiting for nothing: its turn is next,
      /// every ticket before its begin is given back, its context's range messages before it are
      /// carried out, and the buffers its `COMMIT_ORDER` names are committed
-@@ -4239,6 +4286,11 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4239,6 +4291,11 @@ impl<P: Platform> GraphicsDecoder<P> {
              }
          }
          self.walk_begins(ops);
@@ -409,7 +422,7 @@ index 4a33f15..170108e 100644
          let slots = Slots::new(n);
          let clock = self.shared.platform.clock();
          let handed = clock.now_mono();
-@@ -4253,6 +4305,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4253,6 +4310,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                  })
                  .collect();
              let twin = self.twin();
@@ -418,7 +431,7 @@ index 4a33f15..170108e 100644
              let slots = Arc::clone(&slots);
              // Part of this walk's entry, which waits for it ([`crate::entry::run_within`]).
              move || {
-@@ -5180,6 +5234,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5180,6 +5239,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                  pass.render_area_hint = hints.render_area;
                  pass.prefer_own_inputs = hints.prefer_own_inputs;
                  pass.used_color_attachments = hints.used_colors;
@@ -427,7 +440,7 @@ index 4a33f15..170108e 100644
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
                  *encoder = Some(match cb.render_encoder(&pass) {
                      Some(enc) => {
-@@ -5322,6 +5378,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5322,6 +5383,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                      }
                      _ => return Err(super::bad_reference()),
                  };
@@ -437,24 +450,24 @@ index 4a33f15..170108e 100644
                  if signal {
                      cb.encode_signal(Some(event), op.value);
                      if let Some(shared) = shared {
-@@ -5953,6 +6012,38 @@ fn deal(ops: &[u8], min_bytes: usize, [first, later]: [usize; 2], most: usize) -
+@@ -5953,6 +6017,91 @@ fn deal(ops: &[u8], min_bytes: usize, [first, later]: [usize; 2], most: usize) -
      (!cuts.is_empty() && encoders >= DEAL_MIN_ENCODERS).then_some(Dealt { cuts, tail })
  }
  
 +/// What a command buffer's passes render into: bytes of the platform's copies of host pages, each by
 +/// the copy's number.
-+type Rendered = Arc<[(u64, Range<u64>)]>;
++pub(super) type Rendered = Arc<[(u64, Range<u64>)]>;
 +
 +/// Whether no encoder of the op stream `ops` writes a buffer but through a texture over it, nor
 +/// waits for an event whose value is not `reached`: passes alone, none with a visibility result
-+/// buffer, a tile dispatch or an indirect command buffer's commands, and none that sets a pipeline
-+/// whose functions `pipeline_writes` memory.
++/// buffer, none that sets a pipeline whose functions `pipeline_writes` memory, and of ops the ones
++/// named here alone.
 +fn writes_no_buffer(
 +    ops: &[u8],
 +    reached: impl Fn(RgfxOpEvent) -> bool,
 +    mut pipeline_writes: impl FnMut(u64) -> bool,
 +) -> bool {
-+    use reims_vgpu_graphics::ops::render::RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE;
++    use reims_vgpu_graphics::ops::render::*;
 +    op_bodies(ops).all(|(tag, body)| match tag {
 +        RGFX_OP_ENCODER_BEGIN_RENDER => read::<RgfxRenderPassDesc>(body)
 +            .is_some_and(|desc| desc.flags & RGFX_PASS_FLAG_VISIBILITY_RESULT == 0),
@@ -463,20 +476,111 @@ index 4a33f15..170108e 100644
 +            _ => false,
 +        },
 +        RGFX_OP_WAIT_EVENT => read::<RgfxOpEvent>(body).is_some_and(&reached),
-+        RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER
-+        | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT
-+        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE => false,
-+        RGFX_OP_ENCODER_BEGIN_COMPUTE
-+        | RGFX_OP_ENCODER_BEGIN_BLIT
-+        | RGFX_OP_ENCODER_BEGIN_VIDEO => false,
-+        _ => true,
++        RGFX_OP_ENCODER_END
++        | RGFX_OP_SIGNAL_EVENT
++        | RGFX_OP_SURFACE_USE
++        | RGFX_OP_SUBMITTED
++        | RGFX_OP_SCHEDULED_WANTED
++        | RGFX_OP_SURFACE_ORDER
++        | RGFX_OP_COMMIT_ORDER
++        | RGFX_OP_GUEST_TIMES
++        | RGFX_OP_UPLOADS_WRITTEN
++        | RGFX_OP_QUEUE_BARRIER
++        | RGFX_OP_RENDER_SET_VERTEX_BUFFER
++        | RGFX_OP_RENDER_SET_VERTEX_BUFFERS
++        | RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES
++        | RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET
++        | RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE
++        | RGFX_OP_RENDER_SET_VERTEX_TEXTURES
++        | RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES
++        | RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
++        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER
++        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS
++        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
++        | RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE
++        | RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES
++        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
++        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS
++        | RGFX_OP_RENDER_SET_VIEWPORT
++        | RGFX_OP_RENDER_SET_VIEWPORTS
++        | RGFX_OP_RENDER_SET_SCISSOR_RECT
++        | RGFX_OP_RENDER_SET_SCISSOR_RECTS
++        | RGFX_OP_RENDER_SET_CULL_MODE
++        | RGFX_OP_RENDER_SET_FRONT_FACING_WINDING
++        | RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE
++        | RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI
++        | RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE
++        | RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE
++        | RGFX_OP_RENDER_SET_DEPTH_BIAS
++        | RGFX_OP_RENDER_SET_BLEND_COLOR_RED
++        | RGFX_OP_RENDER_SET_LINE_WIDTH
++        | RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED
++        | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION
++        | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS
++        | RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION
++        | RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS
++        | RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION
++        | RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS
++        | RGFX_OP_RENDER_DRAW_PRIMITIVES
++        | RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES
++        | RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE
++        | RGFX_OP_RENDER_DRAW_PRIMITIVES_INDIRECT
++        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES
++        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES
++        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE
++        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT
++        | RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE
++        | RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES
++        | RGFX_OP_RENDER_UPDATE_FENCE
++        | RGFX_OP_RENDER_WAIT_FOR_FENCE
++        | RGFX_OP_RENDER_USE_HEAPS
++        | RGFX_OP_RENDER_USE_HEAPS_STAGES => true,
++        _ => false,
 +    })
 +}
 +
  /// Which of the `chunks` of a command buffer dealt to two threads at once the helper walks
  /// ([`super::split`], "Two threads at once"), `true` at each of the helper's. The first chunk is
  /// the lane's thread's, walked into the buffer's own command buffer. The others go the longest
-@@ -18734,6 +18825,63 @@ pub(super) mod tests {
+@@ -17221,6 +17370,37 @@ pub(super) mod tests {
+         assert!(p.call_log().calls_to("split").is_empty(), "it waits, whole");
+     }
+ 
++    /// The memory a command buffer reads is settled only where neither it nor one before it on its
++    /// queue waits for an event not yet signaled; and what is known of one buffer is not kept for
++    /// the next its handle carries out.
++    #[test]
++    fn a_buffer_behind_a_wait_is_not_settled() {
++        let Split { p, mut dec, .. } = splitting();
++        let device = p.device();
++        create_events(&p, &mut dec, 0);
++        let mut next = 0;
++        let mut settles = |dec: &mut GraphicsDecoder<FakePlatform>, ops: &[u8]| {
++            next += 1;
++            let message = command_buffer_message(320 + next, 50 + next, ops);
++            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
++            dec.settles()
++        };
++        assert!(settles(&mut dec, &render_ops()));
++        // A buffer before it that waits, not yet scheduled; then it is.
++        let counts = dec.queue_counts(1).expect("the queue is held");
++        let counts = [Arc::clone(&counts.held), Arc::clone(&counts.held_whole)];
++        (counts.iter()).for_each(|count| drop(count.fetch_add(1, Ordering::AcqRel)));
++        assert!(!settles(&mut dec, &render_ops()));
++        (counts.iter()).for_each(|count| drop(count.fetch_sub(1, Ordering::AcqRel)));
++        assert!(settles(&mut dec, &render_ops()));
++        // One dealt to two threads was settled; one after it says so for itself.
++        dec.dealt_settled.set(Some(true));
++        dec.dealt_rendered.replace(Arc::new([(1, 0..8)]));
++        let waits = [event_op(RGFX_OP_WAIT_EVENT, 7, 1), render_ops()].concat();
++        assert!(!settles(&mut dec, &waits));
++        assert!(dec.dealt_rendered.borrow().is_empty());
++    }
++
+     /// While a command buffer's parts are out, a command buffer of another queue of its context,
+     /// begun before it, is walked but committed only after its last part, waiting at its commit;
+     /// one begun after its take waits for its ticket there anyway, as it was scheduled at its take
+@@ -18734,6 +18914,65 @@ pub(super) mod tests {
          }
      }
  
@@ -526,6 +630,8 @@ index 4a33f15..170108e 100644
 +            ]
 +            .concat(),
 +            waits(6),
++            // An op of a pass that isn't known here.
++            pass(&plain, op(0x1fff, &[0; 8])),
 +        ]
 +        .iter()
 +        .enumerate()
@@ -541,32 +647,56 @@ index 4a33f15..170108e 100644
      /// no chunk walked again, the chunks before it committed and nothing at or after it, and its
      /// context's gate let go.
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 0f84f1e..be7ad93 100644
+index 0f84f1e..f24dec0 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -1992,6 +1992,15 @@ pub struct GraphicsDecoder<P: Platform> {
+@@ -105,7 +105,7 @@ use std::cell::{Cell, RefCell};
+ use std::collections::{BTreeMap, HashMap};
+ use std::ops::ControlFlow;
+ use std::ptr::NonNull;
+-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+ use std::sync::{Arc, OnceLock, Weak};
+ 
+ use super::present::SharedSignal;
+@@ -1992,6 +1992,18 @@ pub struct GraphicsDecoder<P: Platform> {
      /// The no-copy buffers bound at slots of the encoder being walked, each by its slot, whose
      /// addresses no function kept for good ([`Self::note_slot_address`]).
      slot_addresses: RefCell<Vec<(refused::Stage, u64, escape::Handed)>>,
 +    /// The command buffer waits for an event not known to be signalled, until when the guest may
 +    /// write what the work after it reads ([`Self::settles`]).
 +    waited: Cell<bool>,
++    /// How many command buffers of its queue wait so and are not yet scheduled, each counted from
++    /// its begin (`QueueCounts::held_whole`).
++    queue_waits: RefCell<Option<Arc<AtomicUsize>>>,
 +    /// Of a command buffer dealt to two threads, on either's handle: whether the memory its encoders
 +    /// read is settled ([`Self::settles`]).
 +    dealt_settled: Cell<Option<bool>>,
 +    /// What the passes of one render into, on either thread's handle
 +    /// ([`CommandBuffer::settled`](reims_vgpu_vulkan::core::platform::command::CommandBuffer)).
-+    dealt_rendered: RefCell<Arc<[(u64, std::ops::Range<u64>)]>>,
++    dealt_rendered: RefCell<cmdbuf::Rendered>,
      /// The encoder being walked is a blit encoder, which writes only the destinations its ops
      /// name ([`Self::texture_written`]), whatever its textures' usage.
      in_blit: Cell<bool>,
-@@ -2335,6 +2344,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2335,6 +2347,10 @@ impl<P: Platform> GraphicsDecoder<P> {
              slot_shapes: RefCell::new(Vec::new()),
              slot_pipeline: Cell::new(0),
              slot_addresses: RefCell::new(Vec::new()),
 +            waited: Cell::new(false),
++            queue_waits: RefCell::new(None),
 +            dealt_settled: Cell::new(None),
-+            dealt_rendered: RefCell::new(Arc::new([])),
++            dealt_rendered: RefCell::default(),
              in_blit: Cell::new(false),
              work_names: RefCell::new(None),
              firsts: Cell::new((0, 0)),
+@@ -2493,6 +2509,10 @@ impl<P: Platform> GraphicsDecoder<P> {
+         self.handed_off.get_mut().clear();
+         self.events_walked.set(0);
+         self.pieces_held.set(false);
++        self.waited.set(false);
++        self.queue_waits.take();
++        self.dealt_settled.set(None);
++        self.dealt_rendered.take();
+     }
+ 
+     /// The walk about to run makes `untaken`, its pre-pass's shapes no compile thread took, at
