@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: designgears <bobby@designgears.com>
 Date: Tue, 29 Dec 2026 05:30:02 -0800
-Subject: [PATCH] rt platform: adapt two new iDroid metal2vulkan hooks for
+Subject: [PATCH] rt platform: adapt iDroid's newer metal2vulkan hooks for
  x86Sim's metal2vulkan
 
 iDroid's 2026-12-29 reims-vgpu series calls two APIs from iDroid's own
@@ -13,18 +13,69 @@ Fall back to Device::new_drawable_texture (with non-mutable drawable) and
 omit options.render_stage_weight: both are for Android (a swapchain of
 the phone's, and the mono scene's shader size cap).
 
+The 2026-12-31 series calls three more:
+- Device::linear_plane_layout (what the driver adds to a linear render
+  target's plane: Mali's checksums): the static's default, 64-byte planes
+  without a tail, stays, as before the series had it
+- Buffer::new_ycbcr_texture_with_spans: the texture without the spans
+- Block::needs_coherence (Shared pool memory that is not host-coherent,
+  from Android's dma-heap): no such block here
+
 Upstream-Status: Inappropriate [until x86sim/metal2vulkan carries the corresponding iDroid metal2vulkan patches]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Co-Authored-By: Gemini 4 Neon <noreply@google.com>
 ---
- crates/reims-vgpu-vulkan/src/rt_platform/device.rs   |  6 ------
- .../reims-vgpu-vulkan/src/rt_platform/swapchain.rs   | 12 +++---------
- 2 files changed, 3 insertions(+), 15 deletions(-)
+ crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs    |  6 +++---
+ crates/reims-vgpu-vulkan/src/rt_platform/device.rs    | 16 ----------------
+ crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs | 12 +++---------
+ 3 files changed, 6 insertions(+), 28 deletions(-)
 
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index 1d926dc..6ba7ce7 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -1155,8 +1155,7 @@ impl KnownBlocks {
+     pub fn know(&self, block: rt::Block) -> Option<u64> {
+         let at = block.gpu_address?;
+         let copy = super::copied::of(block.id);
+-        let import = super::copied::import_of(block.id)
+-            .or_else(|| block.needs_coherence().then(|| super::copied::keep_import(&block)));
++        let import = super::copied::import_of(block.id);
+         let id = block.id;
+         let replaced = self.known.lock().insert(at, block);
+         let old_id = replaced.as_ref().map(|old| old.id);
+@@ -3822,7 +3821,8 @@ impl RtObj<RtBuffer> {
+         plane_spans: [Option<u64>; 2],
+     ) -> Option<RtObj<RtTexture>> {
+         let over = |made: &rt::Buffer, d: &rt::TextureDescriptor, index: Option<u32>| {
+-            made.new_ycbcr_texture_with_spans(d, index, planes, conversion, plane_spans)
++            let _ = plane_spans;
++            made.new_ycbcr_texture(d, index, planes, conversion)
+         };
+         let texture = self.texture_made(sel, descriptor, planes[0], texture::STORAGE_BITS, over);
+         if let Some(tex) = &texture {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 40f2b6a..5cf2f65 100644
+index 1984bf3..2942991 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1835,12 +1835,6 @@ pub(crate) fn shared_options(
+@@ -1486,16 +1486,6 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
+     let swapchain_mutable_format = enabled(ash::khr::swapchain_mutable_format::NAME);
+     // The process's latest device (the module's docs), the one before it folded first.
+     follow(device.counters());
+-    {
+-        let probed = device.linear_plane_layout();
+-        let vals = probed.map(|v| u32::try_from(v).unwrap_or(0));
+-        *LINEAR_PLANE_LAYOUT.lock() = vals;
+-        log::info!(
+-            target: TARGET,
+-            "linear plane layout: align={} size_align={} rt_tile_bytes={} rt_header_bytes={}",
+-            vals[0], vals[1], vals[2], vals[3]
+-        );
+-    }
+     // Its gauges in the log, where the log asks for them (`super::gauge_log`).
+     super::gauge_log::start();
+     let mut facts = facts(&device, floor, &uuid, page_size);
+@@ -1854,12 +1844,6 @@ pub(crate) fn shared_options(
  ) -> (rt::DeviceOptions, Option<&'static std::ffi::CStr>) {
      let mut options = rt::DeviceOptions::default();
      options.stage_memory_ceiling = crate::os::compile_helper::Limits::of_host().memory;
