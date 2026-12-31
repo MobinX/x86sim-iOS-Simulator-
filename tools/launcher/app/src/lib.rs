@@ -279,8 +279,7 @@ impl Hub {
     }
 
     /// The paired device beside the screen, at the same scale (points of the device a pixel)
-    fn peer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let page = self.page.as_ref()?;
+    fn peer(&self, page: &Page, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let s = page.peer.clone()?;
         let p = self.phones.iter().find(|p| p.id == s.read(cx).id)?.clone();
         let [w, h] = p.pt[..] else { return None };
@@ -294,9 +293,9 @@ impl Hub {
 
     fn stage(&self, page: &Page, narrow: bool, own: bool, cx: &mut Context<Self>) -> AnyElement {
         let control = self.me.role == "control";
-        let phone = self.phone(cx).cloned();
+        let phone = { let id = &page.screen.read(cx).id; self.phones.iter().find(|p| p.id == *id).cloned() };
         let first = page.peer.as_ref().is_some_and(|s| s.read(cx).platform() == "watchos");
-        let peer = if narrow { None } else { self.peer(cx).map(|p| p.into_any_element()) };
+        let peer = if narrow { None } else { self.peer(page, cx).map(|p| p.into_any_element()) };
         let (before, after) = if first { (peer, None) } else { (None, peer) };
         let left = page.screen.read(cx).edge() + px(12.);
         let did = page.screen.read(cx).did.clone().filter(|d| d.0.elapsed() < Duration::from_secs(4)).map(|d| d.1);
