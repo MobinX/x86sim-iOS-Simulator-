@@ -443,6 +443,15 @@ pub fn listapps_text(apps: &Map<String, Value>) -> String {
     apps.iter().map(|(b, i)| format!("{b:<50} {:<8} {}\n", i["ApplicationType"].as_str().unwrap_or(""), i["CFBundleDisplayName"].as_str().unwrap_or(""))).collect()
 }
 
+/// The device took a push but did not answer in host/openurl's 15 s (own.m): the system asks an app in front whether to
+/// show it, and answers after the app (a Vision Pro's took over 30 s while it started)
+fn late_push(e: anyhow::Error) -> anyhow::Error {
+    if format!("{e:#}").contains("no answer in 15 s") {
+        return e.context("x86sim push: sent, but not answered yet: an app in front is asked first whether to show it, and one that is still starting answers late");
+    }
+    e
+}
+
 /// A simulated remote notification (simctl push) to the bundle id, else the payload's "Simulator Target Bundle"; the
 /// payload must have an "aps" dictionary. Answers "Notification sent to '<bid>'".
 pub fn push(dev: &Dev, bid: Option<&str>, payload: &Value) -> Result<String> {
@@ -463,7 +472,7 @@ pub fn push(dev: &Dev, bid: Option<&str>, payload: &Value) -> Result<String> {
         return Ok(format!("Notification sent to '{bid}'"));
     }
     // (a content-available payload launches the app in the background first: a launch's wait, then the notification's)
-    let shown = check_bridge(request(dev, "push", json!({"bundle": bid, "payload": payload}), LAUNCH_WAIT + 30)?, "push", None);
+    let shown = check_bridge(request(dev, "push", json!({"bundle": bid, "payload": payload}), LAUNCH_WAIT + 30)?, "push", None).map_err(late_push);
     if !fetch {
         shown?;
     } else {
@@ -1371,6 +1380,13 @@ pub fn icloud_sync(dev: &Dev) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A push the app in front has not answered yet is said to be sent; a refused one stays what it was
+    #[test]
+    fn a_late_push_is_not_a_refused_one() {
+        assert!(late_push(anyhow::anyhow!("x86sim push: no answer in 15 s")).to_string().contains("sent, but not answered yet"));
+        assert_eq!(late_push(anyhow::anyhow!("Source is not authorized.")).to_string(), "Source is not authorized.");
+    }
 
     #[test]
     fn watch_checks_guest_and_host_identity_and_falls_back_when_the_scope_misses() {

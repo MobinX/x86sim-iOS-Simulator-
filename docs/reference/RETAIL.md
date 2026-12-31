@@ -569,10 +569,12 @@ HomeView gets an Apple TV's parts; that was not tried.
 
 On a Vision Pro, `launch` is refused until its Home View is up (`x86sim wait home`: about 2 minutes). An app whose window
 is drawn for the first time can take a minute or two to show, and `snapshot` calls it busy meanwhile. Safari's page is
-in a snapshot, its toolbar (a panel outside the window) is not. `push` does not work yet: to an app that never asked to
-notify, visionOS's usernotificationsd refuses it (`UNErrorDomain` 2003, "Repository could not save notification. Source
-is not authorized.", which is what the first test app met); to one that asked and was allowed (its question came after
-~25 s, Allow taken), it never answers the request (openurl gives up after 15 s) and nothing shows. Why was not found.
+in a snapshot, its toolbar (a panel outside the window) is not. A `push` to a closed
+app that may notify is sent at once, and its banner comes some seconds later: a small round icon at the top (seen 9 s after
+it, only its left half drawn; opening it by looking at it was not tried). With the app in front, visionOS (SurfBoard, not
+usernotificationsd) asks the app first whether to show it and answers only then: 5 s in one try, over 30 s while the app
+was still starting, where `push` gives up after 15 s and says so. An app that never asked to notify is refused
+(`UNErrorDomain` 2003, "Source is not authorized").
 
 A retail Mac has the app commands (`listapps`, `appinfo`, `launch` with its arguments, environment and `--console`,
 `terminate`, `openurl`, `install`, `uninstall`, `pidof`), `spawn` and macOS's own `log`. Its part (`host/openurl/mac.m`)
@@ -652,7 +654,7 @@ refuses with exit 3.
 | `standby show\|hide` | in part (hide) | an iPhone in landscape and locked, as on a simulator (`orientation landscapeleft`, `lock`; `lock` again turns the screen off). The phone says it is charging; libsimax tells SpringBoard's CoreMotion that it stands on a charger. The first time iOS shows its welcome to StandBy. On a fresh iPhone 14 (2026-12-31) StandBy's welcome came some seconds after `lock`, and `standby hide` left that welcome up (9 s, a tap): `hide` is not confirmed. With the screen asleep, StandBy shows only once the phone is woken (an iPhone 14 has no always-on display) |
 | `gesture` | works | a Watch's double tap and wrist flick, as on a simulator: openurl hands them to Apple's `watchgesturesd`, whose own recognizer (motion sensors) libsimshim leaves out |
 | `trackpad` | in part | an iPad's: `on` attaches a pointing device, `off` takes it away (ikernel's mouse slot, 'IDMD'). iDroid's panel link has a mouse, not a trackpad, so iPadOS gets a mouse where a simulator's is Apple's trackpad device, and Settings > General shows no Trackpad & Mouse for it; neither simulates trackpad gestures (pinch / pan2 instead). Another device refuses it |
-| `pointer` | works (Mac), in part (iPad) | a retail Mac's mouse ("A Mac's mouse"). An iPad's: a mouse attached at the first command, as Apple's simulator adds one for pointer capture, and sent as a Mac's (absolute places, buttons, scroll); `remove` takes it away. iPadOS takes it: backboardd's MousePointer logs each click's button down and up, and PointerUI's pointer scenes come up. Not yet: where the pointer lands. A click placed on the Settings icon opened nothing; iDroid moves an iOS mouse with relative reports ('IDMR') and places a pointer absolutely only for a pen on an iPhone or a Mac, so the absolute placement is the first suspect. iPadOS draws its pointer on a layer of its own, which screenshots leave out |
+| `pointer` | works | a retail Mac's mouse ("A Mac's mouse"). An iPad's: a mouse attached at the first command, as Apple's simulator adds one for pointer capture; `remove` takes it away. In an app that prints its touches, `at 0.25 0.25` and `click` came as a pointer's click at 0.250 0.250, `move 100 50` as exactly that; a click on Safari in the Dock opened it. `scroll` is one gesture in points, of which the app got about nine tenths (0 120: 104, 0 300: 270). iPadOS draws its pointer on a layer of its own, which screenshots leave out |
 | `fps` | works | |
 | `inspect` | works | as on a simulator: its pages and JSContexts (`--list`, MCP `web_targets`), an inspector session on one (MCP `web_eval`, `web_console`, `web_dom`, `web_network`; WebKit's own frontend in the browser) |
 | **Apps** | | |
@@ -661,7 +663,7 @@ refuses with exit 3.
 | `launch` | works | arguments, `--env`, `--console` and `--terminate-running-process` as on the simulator (an app launched again with `--console` while it runs keeps its pid on both) |
 | `terminate`, `listapps`, `appinfo` | works | appinfo's and get_app_container's paths are the device's files through its root while it runs |
 | `get_app_container` | works | app, data and group containers |
-| `push`, `privacy`, `location`, `addmedia` | works | the same answers; `location` (`set`, `start` a route, `run` a scenario, `clear`) is the simulated location of locationd (CLSimulationManager), as on a simulator: iDroid's idroid-location hands locationd the boot's fix and is not asked again. `push` reaches an iPhone's app that asked to notify and was allowed; not yet on a Vision Pro, and a Mac refuses it (both above) |
+| `push`, `privacy`, `location`, `addmedia` | works | the same answers; `location` (`set`, `start` a route, `run` a scenario, `clear`) is the simulated location of locationd (CLSimulationManager), as on a simulator: iDroid's idroid-location hands locationd the boot's fix and is not asked again. `push` reaches an app that asked to notify and was allowed, on a Vision Pro too; a Mac refuses it (both above) |
 | `motion` | works | as on a simulator: accelerometer, gyro, magnetometer and device motion in third-party apps (host/simmotion, loaded by libsimshim) |
 | `bgtask` | works | as on a simulator: an app's BGTaskScheduler tasks, run now or expired (host/simbg; openurl wakes the app, as real iOS has no `notifyutil`) |
 | `camera` | works | the same pictures, but iOS's own cameracaptured takes them, through iDroid's capture provider: Apple's Camera app and every other app has them, not third-party apps alone. A back and a front lens from the device's next start; `off` leaves them there, black, until the feature is off too (`features set camera off`) |

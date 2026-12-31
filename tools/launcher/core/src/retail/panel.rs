@@ -654,6 +654,15 @@ fn mouse_command(link: &Link, points: (f32, f32), line: &str) -> Result<(), Stri
             std::thread::sleep(Duration::from_millis(60));
             link.point(|p| p.buttons &= !b);
         }
+        // (an iPad's in three moves of one gesture, as host/indigohid sends a simulator's)
+        ("pointer", "scroll") if link.pad_mouse.is_some() => {
+            let (dx, dy) = (n(2)? / 3.0, n(3)? / 3.0);
+            for _ in 0..3 {
+                link.wheel(TOUCHPAD_MOVE, dx, dy);
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            link.scroll_end();
+        }
         ("pointer", "scroll") => link.wheel(TOUCHPAD_MOVE, n(2)?, n(3)?),
         // the viewer went away: nothing stays pressed
         ("pointer", "remove") => {
@@ -1043,6 +1052,9 @@ mod tests {
         assert_eq!(next(20), (POINTER, 0, 1));
         command(&link, "pointer click").unwrap();
         assert_eq!((next(20).1, next(20).1), (1, 0), "a click, nothing attached again");
+        command(&link, "pointer scroll 0 120").unwrap();
+        let moves: Vec<_> = (0..4).map(|_| next(20)).collect();
+        assert_eq!(moves, [[(WHEEL, 40f32.to_bits(), 0); 3].as_slice(), &[(WHEEL, 0, 0)]].concat(), "one gesture, and its end");
         command(&link, "pointer remove").unwrap();
         assert_eq!(next(188), (MOUSE_DEVICE, 0, 0));
         command(&link, "trackpad on").unwrap();
