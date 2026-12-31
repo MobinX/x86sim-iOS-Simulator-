@@ -315,8 +315,9 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
 - **Overrides for x86Sim's developers** (a rebuilt or moved piece): `X86SIM_IDEAGENT` (the ideagent binary `x86sim
   test` uses for the IDE session), `X86SIM_DARLING_ROOT` (the Darling tree a prefix is healed from, default
   `$X86SIM_PREFIX/libexec/darling`), `X86SIM_SDKS` (the SDK dir `build/linux-swiftc.sh` and `host/simswt/build.sh`
-  use), `X86SIM_WEB_TOOLS` (`build/web.sh`'s wasm-bindgen, default `~/.cache/x86sim/web-tools`).
-- **Tests, harnesses and fixtures**: `X86SIM_BIN` (the x86sim the repo's tests run), `MTLVK_BIN`
+  use), `X86SIM_HUB_TOKEN` (the hub token `x86sim open` hands `x86sim-app`), `X86SIM_WEB_TOOLS` (`build/web.sh`'s wasm-bindgen, default `~/.cache/x86sim/web-tools`).
+- **Tests, harnesses and fixtures**: `X86SIM_BIN` (the x86sim the repo's tests run), `X86SIM_BROWSER_ARGS`
+  (more arguments for the browser of `tests/hub-web/run.mjs`), `MTLVK_BIN`
   (`tests/metal/run-probe-a64.sh`'s own), `X86SIM_LIMITS_DIR`, `X86SIM_LIMITS_PROC`, `X86SIM_LIMITS_SCAN`,
   `X86SIM_LIMITS_STOP`, `X86SIM_LIMITS_LOAD`, `X86SIM_LIMITS_MEMAVAIL_MB` (limits tests: another state dir, /proc,
   stop command or readings), `X86SIM_RUN_USER_BASE` (another `/run/user`), `X86SIM_MCP_IDLE_FREE_S` (an MCP session's

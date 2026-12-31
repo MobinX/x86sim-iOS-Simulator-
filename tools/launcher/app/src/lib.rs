@@ -619,7 +619,7 @@ pub fn run(app: Application, at: String) {
             let _ = cx.text_system().add_fonts([&include_bytes!("../fonts/Inter-Regular.ttf")[..], include_bytes!("../fonts/Inter-Medium.ttf"), include_bytes!("../fonts/Inter-SemiBold.ttf")].map(std::borrow::Cow::Borrowed).to_vec());
             component::Theme::update(cx, |t| t.font_family = "Inter Variable".into());
         }
-        cx.open_window(window_options(size(px(1440.), px(900.)), cx), move |window, cx| {
+        let opened = cx.open_window(window_options(size(px(1440.), px(900.)), cx), move |window, cx| {
             window.set_window_title("x86Sim");
             if let Some(id) = at.strip_prefix("#/float/") {
                 let own = cx.new(|cx| Own::new(net::dec(id), window, cx));
@@ -627,8 +627,18 @@ pub fn run(app: Application, at: String) {
             }
             let hub = cx.new(|cx| Hub::new(&at, false, window, cx));
             cx.new(|cx| root(hub, window, cx))
+        });
+        cx.spawn(async move |_| if let Err(e) = opened.await {
+            // no display, no driver to draw with: x86sim open goes on with a browser (core share/app.rs)
+            #[cfg(not(target_family = "wasm"))]
+            {
+                eprintln!("x86sim-app: {e:#}");
+                std::process::exit(1);
+            }
+            #[cfg(target_family = "wasm")]
+            panic!("{e:#}");
         })
-        .detach_and_log_err(cx);
+        .detach();
     });
 }
 
