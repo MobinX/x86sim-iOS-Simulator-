@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Thu, 31 Dec 2026 13:29:48 -0800
+Subject: [PATCH] rt platform: the blit test names MipmapFilter's new fields
+
+x86Sim's metal2vulkan is newer than the one iDroid's reims-vgpu is written
+against: its Gap::MipmapFilter also tells the texture's usage, type, size
+and levels (metal2vulkan 613427c88). The test that makes one did not
+compile, and with it none of the crate's unit tests. From reims-vgpu
+f5742366e, this test's lines alone.
+
+Upstream-Status: Backport [reims-vgpu f5742366e; until iDroid pins that commit or a later one]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/blit.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
+index 23742da..c16308f 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
+@@ -1025,7 +1025,13 @@ mod tests {
+         for stop in [
+             Stop::Unbuilt(Unbuilt::Blit),
+             Stop::Skipped,
+-            Stop::Rt(Error::Unsupported(Gap::MipmapFilter { pixel_format })),
++            Stop::Rt(Error::Unsupported(Gap::MipmapFilter {
++                pixel_format,
++                usage: rt::TextureUsage::SHADER_READ,
++                texture_type: rt::TextureType::Type2D,
++                size: [8, 8, 1],
++                levels: 4,
++            })),
+             Stop::Rt(Error::Refused(Refusal::TextureBufferNotOverBuffer)),
+             Stop::Rt(Error::Limit(Limit::BlockLen { len: 8, max: 4 })),
+             Stop::Rt(Error::Vulkan {
