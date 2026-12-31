@@ -24,7 +24,10 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "0.4"
+# the one GPUI draws with: the 3D phone (src/duo3d)
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
 smallvec = "1"
 tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
 

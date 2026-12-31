@@ -14,8 +14,26 @@ pub enum Say {
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     Slow,
     /// the 3D view can't be drawn: the phone is shown flat
-    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     Flat,
+    /// the desktop's 3D phone: its model is there (or isn't), a picture of it is drawn, it wants another one
+    #[cfg(not(target_family = "wasm"))]
+    Model(Option<Box<crate::duo3d::Model>>),
+    #[cfg(not(target_family = "wasm"))]
+    Drawn(Option<crate::duo3d::Pic>),
+    #[cfg(not(target_family = "wasm"))]
+    Again,
+}
+
+/// What the pointer does to the 3D phone, in its room's pixels
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+pub enum Pointer {
+    Down([f32; 2], MouseButton, Modifiers),
+    Move([f32; 2]),
+    Up([f32; 2]),
+    /// where, how far, whether it zooms
+    Wheel([f32; 2], [f32; 2], bool),
+    /// the wheel has rested
+    Rest,
 }
 
 pub use imp::Picture;
@@ -23,32 +41,52 @@ pub use imp::Picture;
 #[cfg(not(target_family = "wasm"))]
 mod imp {
     use super::*;
+    use crate::duo3d::{Duo, Model, Pic};
     use crate::net::{HEAD, Head};
+    use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
     pub struct Picture {
         now: Option<Arc<RenderImage>>,
         size: (u32, u32),
         n: u32,
-        say: Box<dyn Fn(Say)>,
+        say: Arc<dyn Fn(Say) + Send + Sync>,
+        // a two-screen phone in 3D: asked for (may it be touched), its view, and what waits for that
+        asked: Cell<Option<bool>>,
+        duo: RefCell<Option<Duo>>,
+        flat: bool,
+        state: RefCell<serde_json::Value>,
+        pics: [Option<Pic>; 2],
+        color: Cell<Hsla>,
     }
 
     impl Picture {
-        pub fn new(say: impl Fn(Say) + 'static) -> Picture {
-            Picture { now: None, size: (0, 0), n: 0, say: Box::new(say) }
+        pub fn new(say: impl Fn(Say) + Send + Sync + 'static) -> Picture {
+            Picture { now: None, size: (0, 0), n: 0, say: Arc::new(say), asked: Cell::new(None), duo: RefCell::new(None), flat: false, state: RefCell::default(), pics: [None, None], color: Cell::default() }
         }
         pub fn packet(&mut self, mut p: Packet, cx: &mut App) {
-            let Some(h) = Head::of(&p).filter(|h| h.kind == 6) else { return };
+            // (the outer screen's beside the inner one: core share/video.rs OUTER)
+            let Some(h) = Head::of(&p).filter(|h| h.kind & 15 == 6) else { return };
             p.drain(..HEAD);
-            let Some(px) = image::RgbaImage::from_raw(h.w, h.h, p) else { return };
+            self.n += 1;
+            let outer = h.kind >> 4 == 1;
+            if self.asked.get().is_none() {
+                self.show((h.w, h.h, p), cx);
+            } else if let Some(d) = self.duo.get_mut() {
+                d.picture(outer as usize, (h.w, h.h, p));
+            } else {
+                self.pics[outer as usize] = Some((h.w, h.h, p));
+            }
+            if self.size != (h.w, h.h) && (!outer || self.size == (0, 0)) {
+                self.size = (h.w, h.h);
+                (self.say)(Say::Size(h.w, h.h));
+            }
+        }
+        fn show(&mut self, (w, h, px): Pic, cx: &mut App) {
+            let Some(px) = image::RgbaImage::from_raw(w, h, px) else { return };
             let new = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(px)]));
             if let Some(old) = self.now.replace(new) {
                 cx.drop_image(old, None);
-            }
-            self.n += 1;
-            if self.size != (h.w, h.h) {
-                self.size = (h.w, h.h);
-                (self.say)(Say::Size(h.w, h.h));
             }
         }
         pub fn paint(&self, at: Bounds<Pixels>, radius: Pixels, _live: bool, window: &mut Window) {
@@ -58,6 +96,7 @@ mod imp {
         }
         /// the ground round the picture
         pub fn ground(&self, at: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+            self.color.set(color);
             window.paint_quad(fill(at, color));
         }
         pub fn reset(&mut self) {
@@ -67,16 +106,85 @@ mod imp {
         pub fn count(&self) -> u32 {
             self.n
         }
-        // a two-screen phone in 3D is the browser's (js/video.js); here it is flat
+        // ---- the 3D phone (duo3d.rs)
         pub fn can_3d(&self) -> bool {
+            !self.flat
+        }
+        pub fn start_3d(&self, control: bool) {
+            if self.asked.replace(Some(control)).is_none() {
+                let say = self.say.clone();
+                std::thread::spawn(move || say(Say::Model(crate::net::bytes("/devicemodel/duo").ok().and_then(|b| Model::parse(&b)).map(Box::new))));
+            }
+        }
+        pub fn place_3d(&self, at: Bounds<Pixels>, _live: bool, window: &mut Window) {
+            if let Some(d) = self.duo.borrow_mut().as_mut() {
+                self.paint(at, px(0.), true, window);
+                let c = self.color.get().to_rgb();
+                d.draw([at.size.width.into(), at.size.height.into()], window.scale_factor(), [c.r, c.g, c.b]);
+            }
+        }
+        /// News of the 3D phone; true: it can't be drawn
+        pub fn heard(&mut self, s: Say, cx: &mut App) -> bool {
+            match s {
+                Say::Model(Some(m)) => {
+                    let say = self.say.clone();
+                    let mut d = Duo::new(*m, self.asked.get() == Some(true), move |p| say(Say::Drawn(p)));
+                    d.state(&self.state.borrow());
+                    for (i, p) in std::mem::take(&mut self.pics).into_iter().enumerate() {
+                        if let Some(p) = p {
+                            d.picture(i, p);
+                        }
+                    }
+                    self.now = None;
+                    self.duo.replace(Some(d));
+                }
+                Say::Drawn(Some(p)) => {
+                    self.show(p, cx);
+                    if let Some(d) = self.duo.get_mut() {
+                        d.drawn();
+                    }
+                }
+                Say::Model(None) | Say::Drawn(None) => {
+                    (self.flat, self.now) = (true, None);
+                    self.asked.set(None);
+                    self.duo.replace(None);
+                    return true;
+                }
+                _ => {}
+            }
             false
         }
-        pub fn start_3d(&self, _control: bool) {}
-        pub fn place_3d(&self, _at: Bounds<Pixels>, _live: bool) {}
-        pub fn state(&self, _: &serde_json::Value) {}
-        pub fn hinge(&self, _: f32) {}
-        pub fn pose(&self, _: f32, _: &str) {}
-        pub fn reset_view(&self) {}
+        /// The pointer on it: what the device hears
+        pub fn act(&self, a: Pointer) -> Vec<serde_json::Value> {
+            let mut d = self.duo.borrow_mut();
+            let Some(d) = d.as_mut() else { return vec![] };
+            match a {
+                Pointer::Down(p, b, m) => d.down(p, b, m).into_iter().collect(),
+                Pointer::Move(p) => d.moved(p).into_iter().collect(),
+                Pointer::Up(p) => d.up(p).into_iter().collect(),
+                Pointer::Wheel(p, by, zoom) => d.wheel(p, by, zoom),
+                Pointer::Rest => d.wheel_rests().into_iter().collect(),
+            }
+        }
+        fn tell(&self, f: impl FnOnce(&mut Duo)) {
+            if let Some(d) = self.duo.borrow_mut().as_mut() {
+                f(d);
+                (self.say)(Say::Again);
+            }
+        }
+        pub fn state(&self, v: &serde_json::Value) {
+            self.state.replace(v.clone());
+            self.tell(|d| d.state(v));
+        }
+        pub fn hinge(&self, deg: f32) {
+            self.tell(|d| d.command(deg));
+        }
+        pub fn pose(&self, deg: f32, orientation: &str) {
+            self.tell(|d| d.pose(deg, orientation));
+        }
+        pub fn reset_view(&self) {
+            self.tell(Duo::reset_view);
+        }
     }
 }
 
@@ -160,8 +268,12 @@ mod imp {
         pub fn start_3d(&self, control: bool) {
             let _ = self.video.start_3d(control);
         }
-        pub fn place_3d(&self, at: Bounds<Pixels>, live: bool) {
+        pub fn place_3d(&self, at: Bounds<Pixels>, live: bool, _: &mut Window) {
             self.video.place_3d(at.origin.x.into(), at.origin.y.into(), at.size.width.into(), at.size.height.into(), live);
+        }
+        // (video.js hears the pointer itself)
+        pub fn act(&self, _: Pointer) -> Vec<serde_json::Value> {
+            vec![]
         }
         pub fn state(&self, v: &serde_json::Value) {
             self.video.state(&v.to_string());

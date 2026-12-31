@@ -2,7 +2,7 @@
 use crate::host::{self, Recording, Sound};
 use crate::input::{self, Drag, Keys};
 use crate::net::{self, Ev, Socket};
-use crate::picture::{Picture, Say};
+use crate::picture::{Picture, Pointer, Say};
 use futures::{StreamExt, channel::mpsc::UnboundedSender};
 use gpui_kit::component::{ActiveTheme, Sizable, button::Button, v_flex};
 use gpui_kit::{prelude::*, *};
@@ -106,10 +106,10 @@ impl Screen {
         let (say, mut said) = futures::channel::mpsc::unbounded::<Say>();
         cx.spawn(async move |this, cx| {
             while let Some((n, mut ev)) = rx.next().await {
-                // frames that waited while the window drew: only the newest is worth showing (each stands alone unencoded)
+                // frames that waited while the window drew: only a screen's newest is worth showing (each stands alone unencoded)
                 let mut later = vec![];
                 while matches!(ev, Ev::Packet(_)) && let Ok((m, next)) = rx.try_recv() {
-                    if m == n && matches!(next, Ev::Packet(_)) && cfg!(not(target_family = "wasm")) { ev = next } else { later.push((m, next)) }
+                    if m == n && cfg!(not(target_family = "wasm")) && matches!((&ev, &next), (Ev::Packet(a), Ev::Packet(b)) if net::kind(a) == net::kind(b)) { ev = next } else { later.push((m, next)) }
                 }
                 if this.update(cx, |s: &mut Screen, cx| { s.take(n, ev, cx); for (m, e) in later { s.take(m, e, cx) } }).is_err() {
                     return;
@@ -280,6 +280,15 @@ impl Screen {
                 self.view3d = false;
                 self.connect(self.asked, cx);
             }
+            #[cfg(not(target_family = "wasm"))]
+            Say::Model(_) | Say::Drawn(_) | Say::Again => {
+                if self.picture.heard(s, cx) {
+                    self.said(Say::Flat, cx);
+                }
+                cx.notify();
+            }
+            // (the desktop app takes no other stream)
+            Say::Slow if cfg!(not(target_family = "wasm")) => {}
             Say::Slow => {
                 self.raw = false;
                 self.connect(self.asked, cx);
@@ -326,9 +335,8 @@ impl Screen {
             return;
         }
         window.focus(&self.focus, cx);
-        // the 3D view hears the pointer itself
         if self.view3d {
-            return;
+            return self.act(Pointer::Down(self.place(e.position), e.button, e.modifiers), cx);
         }
         if self.mouse() {
             let b = match e.button { MouseButton::Left => 1, MouseButton::Right => 2, _ => 4 };
@@ -359,6 +367,11 @@ impl Screen {
             }
             return;
         }
+        if self.view3d {
+            // (a button let go outside the window is over here)
+            let p = self.place(e.position);
+            return self.act(if e.pressed_button.is_some() { Pointer::Move(p) } else { Pointer::Up(p) }, cx);
+        }
         if self.mouse() && self.running() {
             let b = match e.pressed_button { Some(MouseButton::Left) => 1, Some(MouseButton::Right) => 2, Some(_) => 4, None => 0 };
             if on || b != 0 {
@@ -371,7 +384,10 @@ impl Screen {
         }
     }
 
-    fn up(&mut self, e: &MouseUpEvent) {
+    fn up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.view3d {
+            return self.act(Pointer::Up(self.place(e.position)), cx);
+        }
         let (p, on) = self.norm(e.position);
         if let Some(d) = self.drag.take() {
             d.say("up", p).into_iter().for_each(|v| self.send(v));
@@ -380,9 +396,31 @@ impl Screen {
         }
     }
 
-    fn wheel(&mut self, e: &ScrollEvent) {
+    /// A place in the window, from the picture's corner
+    fn place(&self, p: Point<Pixels>) -> [f32; 2] {
+        let o = self.at.get().origin;
+        [(p.x - o.x).into(), (p.y - o.y).into()]
+    }
+
+    /// The pointer on the 3D phone
+    fn act(&mut self, a: Pointer, cx: &mut Context<Self>) {
+        self.picture.act(a).into_iter().for_each(|v| self.send(v));
+        cx.notify();
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         let (p, on) = self.norm(e.position);
         if !on || self.ax_live || !self.running() || matches!(self.drag, Some(Drag::One | Drag::Pinch(_) | Drag::Pan)) {
+            return;
+        }
+        if self.view3d {
+            let by = match e.delta { ScrollDelta::Pixels(d) => [-f32::from(d.x), -f32::from(d.y)], ScrollDelta::Lines(d) => [-d.x * 40. / 3., -d.y * 40. / 3.] };
+            self.act(Pointer::Wheel(self.place(e.position), by, e.modifiers.alt || e.modifiers.control), cx);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                let _ = this.update(cx, |s, cx| s.act(Pointer::Rest, cx));
+            })
+            .detach();
             return;
         }
         // GPUI's deltas move the content; the hub takes the browser's, which move the view
@@ -590,10 +628,11 @@ impl Render for Screen {
             .on_mouse_down(MouseButton::Left, cx.listener(|s, e, w, cx| s.down(e, w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|s, e, w, cx| s.down(e, w, cx)))
             .on_mouse_move(cx.listener(|s, e, _, cx| s.moved(e, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|s, e, _, _| s.up(e)))
-            .on_mouse_up(MouseButton::Right, cx.listener(|s, e, _, _| s.up(e)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|s, e, _, _| s.up(e)))
-            .on_scroll(cx.listener(|s, e, _, _| s.wheel(e)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|s, e, _, cx| s.up(e, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|s, e, _, cx| s.up(e, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|s, e, _, cx| s.up(e, cx)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|s, e, _, cx| s.up(e, cx)))
+            .on_scroll(cx.listener(|s, e, _, cx| s.wheel(e, cx)))
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| if !e.is_held { s.key(&e.keystroke, true, cx) } else { cx.stop_propagation() }))
             .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| s.key(&e.keystroke, false, cx)))
             .on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, _, _| if s.running() { for v in s.keys.sync(&e.modifiers) { s.send(v) } }))
@@ -613,7 +652,7 @@ impl Render for Screen {
                         s.picture.ground(room, ground, window);
                     }
                     let b = px(BEZEL);
-                    if s.view3d { s.picture.place_3d(at, live) } else { s.picture.paint(at, r, live, window) }
+                    if s.view3d { s.picture.place_3d(at, live, window) } else { s.picture.paint(at, r, live, window) }
                     if !s.view3d { window.paint_quad(quad(at.dilate(b), Corners::all(r + b), transparent_black(), Edges::all(b), rgb(0x18181b), BorderStyle::Solid)) }
                     if dim && !s.view3d {
                         window.paint_quad(quad(at, Corners::all(r), black().opacity(0.55), Edges::default(), transparent_black(), BorderStyle::Solid));

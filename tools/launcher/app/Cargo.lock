@@ -7659,6 +7659,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "js-sys",
+ "pollster 0.4.0",
  "serde",
  "serde_json",
  "smallvec",
@@ -7667,6 +7668,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "wgpu",
  "x86sim-hubapi",
 ]
 

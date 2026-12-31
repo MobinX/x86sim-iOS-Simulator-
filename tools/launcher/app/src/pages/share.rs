@@ -94,7 +94,7 @@ impl Pages {
         let rows: Vec<AnyElement> = all(&links).iter().map(|x| {
             let (id, r) = (text(&x["id"]), text(&x["role"]));
             // a link's own name after its kind ("agent:oauth Claude")
-            let named = x["label"].as_str().and_then(|l| l.trim_start_matches("link:").split_once(':')).map(|(_, n)| format!(" · {}", n.trim())).unwrap_or_default();
+            let named = x["label"].as_str().and_then(|l| l.trim_start_matches("link:").split_once(':')).map(|(_, n)| n.trim()).filter(|n| !n.is_empty()).map(|n| format!(" · {n}")).unwrap_or_default();
             let until = x["expires"].as_f64().map_or("until the server stops".into(), left);
             Row::new(if r.starts_with("agent") { "bot" } else if r == "control" { "hand" } else { "eye" }, format!("{}{named}", role(&r)), format!("{} · {until}", self.name_of(&x["phone"], cx)))
                 .tail(act(format!("revoke {id}"), "Revoke", "").on_click(cx.listener(move |p, _, window, cx| p.post("/api/links/revoke", json!({"id": id}), "Link revoked", window, cx)))).show(cx)

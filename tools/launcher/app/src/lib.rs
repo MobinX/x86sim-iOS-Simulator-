@@ -3,6 +3,8 @@
 #![recursion_limit = "256"]
 pub mod assets;
 mod device;
+#[cfg(not(target_family = "wasm"))]
+mod duo3d;
 mod dialogs;
 mod host;
 mod input;
