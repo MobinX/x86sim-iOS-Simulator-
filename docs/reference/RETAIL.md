@@ -143,7 +143,9 @@ promoted extensions, tessellation, layered output, large points, Bresenham lines
 swapchain enabled where reported) is what takes Dozen, by default, with no switch. It also holds `BGR10_XR` in
 `A2B10G10R10_UNORM_PACK32` where `A2R10G10B10` does not render (Dozen), and stores nowhere a masked-out color beside
 a blended second output, its own or one an extended-range blend needs. The library's patches of x86Sim's own
-(`build/retail-patches/reims-vgpu/`) read metal2vulkan's newer counters, and give the device no host-memory limit:
+(`build/retail-patches/reims-vgpu/`) read metal2vulkan's newer counters, let it look at the bytes a committed command
+buffer's draws read (so CoreAnimation's glass is drawn whole where its shapes do not overlap: Control Center took 14 ms
+of an Intel GPU's time a frame under WSL, not 25), and give the device no host-memory limit:
 gpu-host's memory map is the guest's surface window (1 GiB), which metal2vulkan would otherwise hold all of an
 integrated GPU's memory to. gpu-host runs in the device's own scope, so a device's cap (`X86SIM_MEM_MAX`,
 `x86sim limits device NAME mem_max=...`) and the slice's (`X86SIM_TOTAL_MEM_MAX`) bound it, not the whole computer;
