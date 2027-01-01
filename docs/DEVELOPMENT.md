@@ -347,7 +347,8 @@ is counted from a checkout of it at the base: `--also DIR --only GLOB... --skip 
 them; no code or content) on the machine that made the release. The planner counts it with the install's own profiles,
 so a new install's first image already holds what apps run. Refresh it after using the system apps on a dev build,
 adding to what it holds (`--merge`: a block keeps the higher program count) and any other cache dirs (an AppImage
-install's `~/.cache/x86sim/jc-<build>`; each dir adds every program's newest profile, a program's blocks counted once):
+install's `~/.cache/x86sim/jc-<build>`; each dir adds every program's newest profile, a program's blocks counted once,
+and one in the dir's `aot/resident.txt`, a program that runs at idle, four times, so a full image keeps its code):
 
     T=cli/libexec/arm64/training-24B8117.x86t
     tools/launcher/target/release/x86sim aot --jc ~/scratch/x86sim/jc-24B8117 export-training \

@@ -187,9 +187,6 @@
 2bdfb0000 20000 128368 1792520555 usr/sbin/notifyd
 2bdfe0000 24000 147328 1792520555 usr/sbin/syslogd
 2be020000 490000 4648096 1792520555 System/Library/Health/FeedItemPlugins/Heart.healthplugin/Heart
-2be4d0000 34000 197104 1793746421 Containers/Bundle/Application/03CDD757-C28C-4F90-A847-8DCA58ECD16D/x86data.app/x86data
-2be520000 2c000 171248 1793746440 Containers/Bundle/Application/FFE30E2F-19EA-4EC6-894D-BB7C7C177F81/x86net.app/x86net
-2be560000 3c000 241344 1793746455 Containers/Bundle/Application/2885DF12-8A2C-421D-9625-01AAB6591233/x86ui.app/x86ui
 2be5b0000 1e44000 30453344 1792520555 System/Library/PrivateFrameworks/NewsUI2.framework/NewsUI2
 2c0410000 1a3c000 27346096 1792520555 System/Library/PrivateFrameworks/WorkoutUI.framework/WorkoutUI
 2c1e60000 888000 8890032 1792520555 System/Cryptexes/OS/System/Library/PrivateFrameworks/MobileSafariUI.framework/MobileSafariUI

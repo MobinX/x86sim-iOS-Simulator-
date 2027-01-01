@@ -245,7 +245,8 @@ fn varint(out: &mut Vec<u8>, mut x: u64) {
 /// (Settings 94% covered against 97% from .live alone).
 /// `merge`: earlier training files folded in (a block keeps the higher of the two program counts), so blocks
 /// programs ran on other machines or in older sessions stay in. `texts`: the files that place blocks (aot::shipped_texts);
-/// a block in the placement window but in no placed file (its row since gone) is left out.
+/// a block in the placement window but in no placed file (its row since gone) is left out. A program in some dir's
+/// aot/resident.txt counts RESIDENT_WEIGHT times.
 pub fn write_shipped(dirs: &[PathBuf], uuid: &str, texts: &[(String, u64, u64)], out: &Path, merge: &[PathBuf]) -> Result<usize> {
     // each program's newest .live in each dir: a cache dir keeps one per translator build it ran under, and the old
     // ones describe sessions long gone (all 22 builds of the dev cache: 6.3M blocks, against 3.6M for the current
@@ -279,7 +280,10 @@ pub fn write_shipped(dirs: &[PathBuf], uuid: &str, texts: &[(String, u64, u64)],
         }
         files.extend(newest.into_values());
     }
-    let mut m = merge_counts(&files, &Default::default());
+    // with the residents' weight, as local ranks have it: SpringBoard alone runs most of its code, and one vote each put
+    // it level with blocks one program ran once, among which a full slab's cut falls (healthd: 69% of what it ran in the
+    // image instead of 82%)
+    let mut m = merge_counts(&files, &dirs.iter().flat_map(|d| resident(&d.join("aot"))).collect());
     for f in merge {
         let old = read_shipped(f, uuid, texts);
         anyhow::ensure!(!old.is_empty(), "{}: no training for dyld cache {uuid}", f.display());
@@ -626,6 +630,13 @@ mod tests {
         // a file this install lacks, or one too short for a block's offset: those blocks are dropped
         let fewer = vec![("usr/libexec/b".to_string(), 0x2_ad00_0000, 0x2_ad00_0080)];
         assert_eq!(read_shipped(&out, "abc", &fewer), [(0x2_ad00_0000, 1), (0x2_fff0_0040, 1), (0x2_fff0_0080, 1)]);
+        // a program that runs at idle weighs more in the export too
+        std::fs::create_dir(dir.join("aot")).unwrap();
+        std::fs::write(dir.join("aot/resident.txt"), "One\n").unwrap();
+        let weighed = dir.join("w.x86t");
+        write_shipped(std::slice::from_ref(&dir), "abc", &here, &weighed, &[]).unwrap();
+        assert_eq!(read_shipped(&weighed, "abc", &here), want.iter().map(|&(d, c)| (d, c - 1 + RESIDENT_WEIGHT)).collect::<Vec<_>>());
+        std::fs::remove_file(dir.join("aot/resident.txt")).unwrap();
         // a file merged into a new export keeps its counts
         let again = dir.join("u.x86t");
         std::fs::remove_file(dir.join("abc-x.Two.live")).unwrap();
