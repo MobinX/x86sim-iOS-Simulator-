@@ -56,14 +56,13 @@ x86sim() { "$CI_DIR/bin/x86sim" "$@"; }
 group() { if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::group::$*"; else say "$*"; fi; }
 endgroup() { [ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"; }
 
-# the release's AppImage URL: a tag, or the newest release
-asset_url() {
+# the release's files (GitHub's JSON): a tag, or the newest release
+release_json() {
 	local api=https://api.github.com/repos/$REPO/releases
 	if [ "$1" = latest ]; then api=$api/latest; else api=$api/tags/$1; fi
 	local auth=()
 	[ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-	curl -fsSL --max-time 60 --retry 3 "${auth[@]}" "$api" |
-		jq -r '[.assets[] | select(.name | endswith("-x86_64.AppImage")) | .browser_download_url][0] // ""'
+	curl -fsSL --max-time 60 --retry 3 "${auth[@]}" "$api"
 }
 
 cmd_install() {
@@ -78,12 +77,20 @@ cmd_install() {
 		if [ -f "$want" ]; then
 			cp "$want" "$img"
 		else
-			local url
-			url=$(asset_url "$want") || die "no release $want of $REPO"
+			local json url sums sum
+			json=$(release_json "$want") || die "no release $want of $REPO"
+			url=$(jq -r '[.assets[] | select(.name | endswith("-x86_64.AppImage")) | .browser_download_url][0] // ""' <<<"$json")
 			[ -n "$url" ] || die "release $want has no x86_64 AppImage"
+			sums=$(jq -r '[.assets[] | select(.name == "SHA256SUMS") | .browser_download_url][0] // ""' <<<"$json")
+			[ -n "$sums" ] || die "release $want has no SHA256SUMS to check its AppImage against"
+			sum=$(curl -fsSL --max-time 60 --retry 3 "$sums" | awk -v n="${url##*/}" '$2 == n { print $1 }')
+			[ -n "$sum" ] || die "release $want's SHA256SUMS does not list ${url##*/}"
 			group "download $url"
 			run curl -fsSL --max-time 1800 --retry 3 -o "$img.part" "$url"
-			[ "${X86SIM_CI_DRY:-0}" = 1 ] || mv "$img.part" "$img"
+			if [ "${X86SIM_CI_DRY:-0}" != 1 ]; then
+				echo "$sum  $img.part" | sha256sum -c --quiet || { rm -f "$img.part"; die "$url does not match the release's SHA256SUMS"; }
+				mv "$img.part" "$img"
+			fi
 			endgroup
 		fi
 		if [ "${X86SIM_CI_DRY:-0}" != 1 ]; then

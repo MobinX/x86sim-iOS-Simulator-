@@ -51,7 +51,8 @@ toolchain on PATH (its `usr/lib`, `usr/share` and the rest are the toolchain's),
 release; x86Sim's builds then hand the Swift driver that frontend (`SWIFT_DRIVER_SWIFT_FRONTEND_EXEC`; one set by the
 user wins). `x86sim dev status` shows which compiler is in use. `X86SIM_DEV_HOME` moves x86Sim's dev home
 (`~/.local/share/x86sim-dev`: the Swift toolchain setup installs, the dev bin and shim dirs);
-`X86SIM_DEV_SWIFT_URL` downloads that toolchain from another URL (used only when it is not installed yet). The fixes:
+`X86SIM_DEV_SWIFT_URL` downloads that toolchain from another URL, a mirror of swift.org's archive: its checksum
+must be the pinned one (used only when it is not installed yet). The fixes:
 
 - A stored property with a custom attribute that names both a property wrapper and a macro (SwiftUI 27's `@State`)
   uses the property wrapper when the property's type is declared in a local context (a struct inside a function, a

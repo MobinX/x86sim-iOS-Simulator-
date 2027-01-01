@@ -1417,6 +1417,9 @@ pub fn verify_xip(p: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
             .context("Apple's signature over the .xip doesn't match")?;
         let signed = std::fs::read(tmp.join("signed"))?;
         anyhow::ensure!(signed == [prefix, &digest[..]].concat(), "Apple's signature over the .xip doesn't match");
+        // every developer's certificate chains to Apple Root CA too: only Apple's own software is signed under this CA
+        let issuer = run(&["x509", "-in", "leaf.pem", "-noout", "-issuer"])?;
+        anyhow::ensure!(issuer.contains("Apple Software Update Certification Authority"), "the .xip is signed by a developer, not by Apple ({})", issuer.trim());
         let subj = run(&["x509", "-in", "leaf.pem", "-noout", "-subject"])?;
         say(&format!("signature: ok ({})", subj.trim()));
         Ok(())

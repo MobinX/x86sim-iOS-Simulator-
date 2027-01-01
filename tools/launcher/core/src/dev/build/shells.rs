@@ -147,11 +147,8 @@ pub fn godot_export(proj: &Path, out: &Path, say: Say) -> Result<PathBuf> {
         let (zip, tpz) = (format!("Godot_v{v}-stable_linux.{arch}.zip"), format!("Godot_v{v}-stable_export_templates.tpz"));
         for f in [&zip, &tpz] {
             get(f)?;
-            use sha2::Digest;
-            let mut h = sha2::Sha512::new();
-            std::io::copy(&mut std::fs::File::open(tmp.0.join(f))?, &mut h)?;
             let want = sums.lines().find(|l| l.ends_with(&format!(" {f}"))).and_then(|l| l.split_whitespace().next()).unwrap_or("");
-            anyhow::ensure!(want == format!("{:x}", h.finalize()), "godot: checksum mismatch for {f}");
+            crate::checksum::Sum::sha512(want)?.check(&tmp.0.join(f)).with_context(|| format!("godot: {f}"))?;
         }
         unzip(&[], &zip, &root, say)?;
         // self-contained: editor settings and templates under root

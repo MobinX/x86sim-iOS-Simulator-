@@ -100,6 +100,8 @@ struct Release {
     id: String,
     url: String,
     size: u64,
+    /// the catalog's checksum of it (xip::check_package)
+    digest: String,
 }
 
 /// The Command Line Tools releases with an SDK package, oldest first
@@ -119,7 +121,8 @@ fn releases(catalog: &str) -> Result<Vec<Release>> {
             let url = pk.get("URL").and_then(|u| u.as_string()).unwrap_or("");
             if url.ends_with(&format!("/{SDK_PKG}")) {
                 let size = pk.get("Size").and_then(|s| s.as_unsigned_integer()).unwrap_or(0);
-                out.push(Release { date: date.clone(), id: id.clone(), url: url.into(), size });
+                let digest = pk.get("Digest").and_then(|s| s.as_string()).unwrap_or("").into();
+                out.push(Release { date: date.clone(), id: id.clone(), url: url.into(), size, digest });
             }
         }
     }
@@ -132,6 +135,7 @@ fn fetch_macos(catalog: &str, out: &Path, say: Say) -> Result<()> {
     let rels = releases(catalog)?;
     let r = rels.last().context("no Command Line Tools SDK package in the catalog")?;
     say(&format!("== sdks: macOS SDK from Command Line Tools {} ({}): {}", r.id, r.date, r.url));
+    let sum = crate::checksum::Sum::sha1(&r.digest).with_context(|| format!("the catalog's Digest of {}", r.url))?;
     let tmp = out.with_file_name(".macos-sdk.tmp");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
@@ -141,7 +145,7 @@ fn fetch_macos(catalog: &str, out: &Path, say: Say) -> Result<()> {
     ensure!(stream(c, say)? == 0, "download failed: {}", r.url);
     let got = std::fs::metadata(&pkg)?.len();
     ensure!(r.size == 0 || got == r.size, "{}: got {got} bytes, the catalog says {}", r.url, r.size);
-    crate::xip::check_payload(&pkg)?;
+    crate::xip::check_package(&pkg, &sum)?;
     let sdks = tmp.join("SDKs");
     let (mut names, mut links) = (BTreeSet::new(), crate::xip::Links::new());
     crate::xip::walk(&pkg, &mut |e, rd| {

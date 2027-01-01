@@ -22,6 +22,7 @@
 //!
 //! Linux aarch64: JetBrains ships no Kotlin/Native for it; an unofficial aarch64 build ([kmp_arm64] in pins.toml,
 //! KMP_ARM64_VERSION / KMP_ARM64_SUMS for another) stands in, Gradle told it runs on x86_64.
+use crate::checksum::Sum;
 use super::super::project::{entries, env_file, env_setting};
 use super::super::{assets, command, home, pins, sdk_bundle, sh, which, xdg};
 use super::Say;
@@ -118,9 +119,7 @@ fn fetch(url: &str, dest: &Path, sum: &str, file: &str, say: Say) -> Result<()> 
         let mut c = Command::new("curl");
         c.args(["-fsSL", "--retry", "3", "-o"]).arg(dest).arg(url);
         anyhow::ensure!(super::super::stream(c, say)? == 0, "download failed: {url}");
-        let got = crate::ocr::sha256_file(dest)?;
-        anyhow::ensure!(got == sum, "{file} does not match its pinned checksum: expected {sum}, got {got} ({url})");
-        Ok(())
+        Sum::sha256(sum)?.check(dest).with_context(|| format!("{file} ({url})"))
     })();
     if r.is_err() {
         let _ = std::fs::remove_file(dest);
@@ -221,6 +220,13 @@ fn distribution(version: &str, say: Say) -> Result<PathBuf> {
         if super::super::stream(c, say)? != 0 {
             let _ = std::fs::remove_file(&tgz);
             bail!("download failed: {url}");
+        }
+        // any version a project names, so not pinned: Maven Central's checksum of it (SHA-1 is the one it has for every
+        // file), as Gradle checks what it downloads itself
+        let sum = crate::runtimefetch::curl(&["--proto", "=https", "--retry", "3", &format!("{url}.sha1")]).and_then(|s| Sum::sha1(&String::from_utf8_lossy(&s)));
+        if let Err(e) = sum.and_then(|s| s.check(&tgz)) {
+            let _ = std::fs::remove_file(&tgz);
+            return Err(e).with_context(|| url.clone());
         }
         let _ = std::fs::remove_dir(p);
         let r = sh(Command::new("cp").arg("-al").arg(&linux).arg(p)).with_context(|| format!("could not copy {} into {}", linux.display(), cache().display())).and_then(|_| {
@@ -632,8 +638,9 @@ mod tests {
         assert!(tmp.join("Shared.xcframework/ios-arm64-simulator/Shared.framework/Shared").is_file());
         std::fs::write(tmp.join("x.tar.gz"), "data").unwrap();
         let url = format!("file://{}", tmp.join("x.tar.gz").display());
-        let e = fetch(&url, &tmp.join("dl"), &"0".repeat(64), "x.tar.gz", &mut |_| {}).unwrap_err().to_string();
-        assert!(e.contains("x.tar.gz does not match its pinned checksum: expected 0000") && e.contains("got 3a6eb0790f39ac87"), "{e}");
+        let e = fetch(&url, &tmp.join("dl"), &"0".repeat(64), "x.tar.gz", &mut |_| {}).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("checksum mismatch") && e.contains("3a6eb0790f39ac87") && e.contains("expected 0000"), "{e}");
         assert!(!tmp.join("dl").exists());
         assert!(fetch("file:///nonexistent/x", &tmp.join("dl"), "0", "x", &mut |_| {}).is_err());
         std::fs::remove_dir_all(&tmp).unwrap();

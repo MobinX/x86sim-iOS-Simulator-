@@ -59,13 +59,22 @@ impl Sum {
         }
     }
 
+    /// Whether these bytes are what it is the checksum of
+    pub fn is_of(&self, b: &[u8]) -> Result<bool> {
+        Ok(self.hash(b)? == self.hex)
+    }
+
+    fn hash(&self, r: impl std::io::Read) -> Result<String> {
+        match self.kind {
+            Kind::Sha1 => hash::<sha1::Sha1>(r),
+            Kind::Sha256 => hash::<sha2::Sha256>(r),
+            Kind::Sha512 => hash::<sha2::Sha512>(r),
+        }
+    }
+
     /// Checks the downloaded file `p`; one that does not match is removed
     pub fn check(&self, p: &Path) -> Result<()> {
-        let got = match self.kind {
-            Kind::Sha1 => hash::<sha1::Sha1>(p),
-            Kind::Sha256 => hash::<sha2::Sha256>(p),
-            Kind::Sha512 => hash::<sha2::Sha512>(p),
-        }?;
+        let got = std::fs::File::open(p).map_err(Into::into).and_then(|f| self.hash(f)).with_context(|| p.display().to_string())?;
         if got != self.hex {
             std::fs::remove_file(p).with_context(|| format!("removing {}, whose checksum is wrong", p.display()))?;
             bail!("{}: checksum mismatch, the download is not the file it should be ({:?} {got}, expected {}); removed", p.display(), self.kind, self.hex);
@@ -74,9 +83,7 @@ impl Sum {
     }
 }
 
-fn hash<D: sha2::Digest>(p: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(p).with_context(|| p.display().to_string())?;
+fn hash<D: sha2::Digest>(mut f: impl std::io::Read) -> Result<String> {
     let (mut h, mut buf) = (D::new(), vec![0u8; 1 << 20]);
     loop {
         match f.read(&mut buf)? {

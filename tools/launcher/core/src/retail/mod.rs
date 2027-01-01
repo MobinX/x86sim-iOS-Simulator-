@@ -84,9 +84,9 @@ pub struct Firmware {
     pub build: &'static str,
     /// Apple's restore IPSW, or the full update of a device Apple publishes none for (Apple TV: an `.aea`, fetched whole)
     pub url: &'static str,
-    /// the members a boot needs: path in the IPSW, compressed size (checked against the IPSW's directory); of a full
-    /// update, the update itself and its size
-    pub members: &'static [(&'static str, u64)],
+    /// the members a boot needs: path in the IPSW, compressed size (checked against the IPSW's directory), SHA-256 of
+    /// the member itself (unpacked); of a full update, the update itself, its size and SHA-256
+    pub members: &'static [(&'static str, u64, &'static str)],
     /// what it takes on disk once prepared, in GB (measured with fwprep install, 2026-12-22)
     pub disk_gb: u32,
     /// the panel: pixels, scale
@@ -106,7 +106,12 @@ pub const FIRMWARES: &[Firmware] = &[
         version: "27.3.1",
         build: "24C101",
         url: "https://updates.cdn-apple.com/2026FallFCS/991bb617-e029-4f55-b750-b7481b36af1e/iPhone14,7_27.3.1_24C101_Restore.ipsw",
-        members: &[("Firmware/all_flash/DeviceTree.d27ap.im4p", 51588), ("141-82350-115.dmg", 9162870), ("141-81792-113.dmg.aea", 2483027968), ("141-80802-107.dmg.aea", 8455716864)],
+        members: &[
+            ("Firmware/all_flash/DeviceTree.d27ap.im4p", 51588, "4b796a833501d6aa9b3e0ff05e207f9d6e78c3b6fcbfcf03751d75157fc2232f"),
+            ("141-82350-115.dmg", 9162870, "0b118baea79a4b92ee0363ff4425ca1d4e02617be9305ea73f040bd18c5fa66b"),
+            ("141-81792-113.dmg.aea", 2483027968, "7ef54e53e84a8e57ec3b89f70877efd49accd2f697417ddc374c01fe58bfabc0"),
+            ("141-80802-107.dmg.aea", 8455716864, "5935deae7e33447df1fb11c9be44f841dee5a7e7a46c46bb97bb6575a22c36d0"),
+        ],
         disk_gb: 22,
         screen: (1170, 2532),
         scale: 3.0,
@@ -120,7 +125,12 @@ pub const FIRMWARES: &[Firmware] = &[
         version: "27.3.1",
         build: "24C101",
         url: "https://updates.cdn-apple.com/2026FallFCS/6c843025-0002-494a-8094-688dfca927a4/iPad_Fall_2021_27.3.1_24C101_Restore.ipsw",
-        members: &[("Firmware/all_flash/DeviceTree.j310ap.im4p", 40095), ("141-82350-115.dmg", 9162870), ("141-80839-113.dmg.aea", 2483027968), ("141-81552-105.dmg.aea", 8120172544)],
+        members: &[
+            ("Firmware/all_flash/DeviceTree.j310ap.im4p", 40095, "f975fca17c234be8a814e787021e03dd2f457919bd9f648164e80b48cc6e4062"),
+            ("141-82350-115.dmg", 9162870, "0b118baea79a4b92ee0363ff4425ca1d4e02617be9305ea73f040bd18c5fa66b"),
+            ("141-80839-113.dmg.aea", 2483027968, "386c9d00c4b4541f2051327123e491c340c09098981ec4cb5dff4267f42c3b3e"),
+            ("141-81552-105.dmg.aea", 8120172544, "e7e01eff4bfd18d8144dcf22b440fe99d54b2548c38dcbf61d63bf6e2ccbecea"),
+        ],
         disk_gb: 21,
         screen: (1488, 2266),
         scale: 2.0,
@@ -134,7 +144,10 @@ pub const FIRMWARES: &[Firmware] = &[
         version: "27.3.1",
         build: "24S320",
         url: "https://updates.cdn-apple.com/2026WinterFCS/fullrestores/142-82548/D1FC3C5C-02F6-4949-9365-72D7AB626A61/Watch7,1_27.3.1_24S320_Restore.ipsw",
-        members: &[("Firmware/all_flash/DeviceTree.n207sap.im4p", 39629), ("141-82969-077.dmg.aea", 5033164800)],
+        members: &[
+            ("Firmware/all_flash/DeviceTree.n207sap.im4p", 39629, "e2f3c8cbd06acbd4df44d181a1a2045717c7193c12488739fa582363c4e9ad49"),
+            ("141-82969-077.dmg.aea", 5033164800, "7f90fa33d00a2e3447a5b1ac3514caf99e30b1a1b712c8af800ec76f7f6cddb3"),
+        ],
         disk_gb: 12,
         screen: (352, 430),
         scale: 2.0,
@@ -148,7 +161,9 @@ pub const FIRMWARES: &[Firmware] = &[
         version: "27.3.1",
         build: "24K330",
         url: "https://updates.cdn-apple.com/2026FallFCS/34d43620-5439-480a-b8b6-1b97cd4690f5/com_apple_MobileAsset_SoftwareUpdate/84644fe77a035fdeb2e3631d223cffde200c96a229137a13fcbcfa386e2284ae.aea",
-        members: &[("84644fe77a035fdeb2e3631d223cffde200c96a229137a13fcbcfa386e2284ae.aea", 4966055936)],
+        members: &[
+            ("84644fe77a035fdeb2e3631d223cffde200c96a229137a13fcbcfa386e2284ae.aea", 4966055936, "d1a8424e77ef0a22e504ded8894d9396e5df030e23c4ab737793cd6656a717a1"),
+        ],
         disk_gb: 13,
         screen: (3840, 2160),
         scale: 2.0,
@@ -162,7 +177,10 @@ pub const FIRMWARES: &[Firmware] = &[
         version: "27.3.1",
         build: "24V690",
         url: "https://updates.cdn-apple.com/2026FallFCS/139a9ff9-719c-46d2-a193-1d8fcbca0154/HomeAccessory17,1,HomeAccessory17,2_27.3.1_24V690_Restore.ipsw",
-        members: &[("Firmware/all_flash/DeviceTree.j490ap.im4p", 48783), ("141-74088-085.dmg.aea", 7449083904)],
+        members: &[
+            ("Firmware/all_flash/DeviceTree.j490ap.im4p", 48783, "76a93250abd383b1debbec0a99d4711fdceebec1151cd6158ba85d9b6170aa82"),
+            ("141-74088-085.dmg.aea", 7449083904, "e1397638ef066e1017b0aead483cbe008a1bd3ffd0c2d751e3474e126cfd260e"),
+        ],
         disk_gb: 14,
         screen: (1088, 1088),
         scale: 2.0,
@@ -176,7 +194,12 @@ pub const FIRMWARES: &[Firmware] = &[
         version: "27.3.1",
         build: "26C91",
         url: "https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a631089ba22/UniversalMac_27.3.1_26C91_Restore.ipsw",
-        members: &[("Firmware/all_flash/DeviceTree.j313ap.im4p", 43148), ("141-78526-093.dmg", 33372814), ("141-78703-092.dmg.aea", 2415919104), ("141-78788-090.dmg.aea", 11274289152)],
+        members: &[
+            ("Firmware/all_flash/DeviceTree.j313ap.im4p", 43148, "33d9c7c575b136b571e856a46389d69f6847936cec43912fe79fcfe10cb524f2"),
+            ("141-78526-093.dmg", 33372814, "dce4486e4d8e380b32fff4500e10c60cd97ede2dccfa8a5e2b63f7a85d31a326"),
+            ("141-78703-092.dmg.aea", 2415919104, "5c18e5344b1b16dad78d7b54aab63cd08e1756e99ada910ff8e36e661639517f"),
+            ("141-78788-090.dmg.aea", 11274289152, "5c7cb6de73fd0618ea83e461511de603c46048411ff5d2c888e7bbfb1e741a99"),
+        ],
         disk_gb: 30,
         screen: (2560, 1600),
         scale: 2.0,
@@ -191,7 +214,10 @@ pub const FIRMWARES: &[Firmware] = &[
         version: "27.2.1",
         build: "24N124",
         url: "https://updates.cdn-apple.com/2026FallFCS/6dde6100-c105-462d-81cc-99bdbd84de8b/Apple_Vision_Pro_27.2.1_24N124_Restore.ipsw",
-        members: &[("Firmware/all_flash/DeviceTree.n301ap.im4p", 47094), ("141-17569-169.dmg.aea", 12348030976)],
+        members: &[
+            ("Firmware/all_flash/DeviceTree.n301ap.im4p", 47094, "56228e42e8d7770cf5b287ca673534b999972dbf96842a86ae234a454a9d1673"),
+            ("141-17569-169.dmg.aea", 12348030976, "bc761c590506ff79a2cf2f6a861b6021f13780654f0ab30c81e2ae7f9a5af8ef"),
+        ],
         disk_gb: 21,
         screen: (1920, 1080),
         scale: 2.0,
@@ -579,8 +605,8 @@ pub fn fetch(fw: &Firmware, out: &mut dyn std::io::Write) -> Result<()> {
     let (fwprep, ikernel, dl) = (bin("fwprep"), bin("ikernel"), fw.download_dir());
     writeln!(out, "downloading {} ({}, {}) from Apple: {:.1} GB", fw.model, fw.os(), fw.build, fw.download_bytes() as f64 / 1e9)?;
     if fw.whole_update() {
-        let &[(name, size)] = fw.members else { bail!("{}: a full update is one file", fw.model) };
-        fetch_whole(fw.url, &dl.join(name), size, out)?;
+        let &[(name, size, sha256)] = fw.members else { bail!("{}: a full update is one file", fw.model) };
+        fetch_whole(fw.url, &dl.join(name), size, &crate::checksum::Sum::sha256(sha256)?, out)?;
     } else {
         ipsw::fetch(fw.url, fw.members, &dl, out)?;
     }
@@ -632,10 +658,10 @@ fn free_bytes(p: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
-/// A full update (one `.aea`, no IPSW): fetched whole into `to`, resumed where an earlier try stopped, its size checked
-/// (fwprep install checks it again, and reads the device tree from it)
-fn fetch_whole(url: &str, to: &Path, size: u64, out: &mut dyn std::io::Write) -> Result<()> {
-    if to.metadata().is_ok_and(|m| m.len() == size) {
+/// A full update (one `.aea`, no IPSW): fetched whole into `to`, resumed where an earlier try stopped, its size and
+/// checksum checked (fwprep install reads the device tree from it)
+fn fetch_whole(url: &str, to: &Path, size: u64, sum: &crate::checksum::Sum, out: &mut dyn std::io::Write) -> Result<()> {
+    if to.metadata().is_ok_and(|m| m.len() == size) && sum.check(to).is_ok() {
         return Ok(());
     }
     let part = to.with_extension("aea.part");
@@ -658,6 +684,7 @@ fn fetch_whole(url: &str, to: &Path, size: u64, out: &mut dyn std::io::Write) ->
     }
     let got = part.metadata().map(|m| m.len()).unwrap_or(0);
     anyhow::ensure!(got == size, "{}: {got} of {size} bytes downloaded", url);
+    sum.check(&part)?;
     std::fs::rename(&part, to)?;
     Ok(())
 }
@@ -768,8 +795,9 @@ mod tests {
     fn every_firmware_can_be_fetched_and_says_its_size() {
         for f in FIRMWARES {
             assert!(f.download_bytes() > 1_000_000_000 && f.disk_gb > 0, "{}", f.id());
+            assert!(f.members.iter().all(|m| crate::checksum::Sum::sha256(m.2).is_ok()), "{}: a SHA-256 for every member", f.id());
             // fetch takes a full update as one file named as in its URL
-            assert!(!f.whole_update() || matches!(f.members, [(name, _)] if f.url.ends_with(name)), "{}", f.id());
+            assert!(!f.whole_update() || matches!(f.members, [(name, ..)] if f.url.ends_with(name)), "{}", f.id());
         }
         assert!(firmware("iPhone14,7").unwrap().notice().contains("10.9 GB from Apple and takes about 22 GB on disk (33 GB free"));
     }

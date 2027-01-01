@@ -4,7 +4,7 @@
 #   tests/ci/fit.sh [--base REV]   (REV: what the change is compared with; default the merge base with origin/main)
 #   env_knobs.py      every X86SIM_* / MTLVK_* setting the code reads is documented
 #   arch_lint.py      "only these files may do X" (arch-rules.toml): cgroup membership, the Darwin SDK path,
-#                     kill by pattern, /tmp in scripts
+#                     kill by pattern, /tmp in scripts, unchecked downloads
 #   guest_binaries.py committed guest binaries change with their sources, on every platform (guest-binaries.toml)
 #   pr_body.py        (warning only) the pull request's description has the template's checklist
 # Every check runs; the status is a failure when any failed.

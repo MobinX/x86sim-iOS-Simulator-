@@ -87,7 +87,8 @@ pub fn install(say: Say) -> Result<i32> {
         say(&format!("== 2. Dart SDK source at {rev}"));
         let depot = work.join("depot_tools");
         if !depot.is_dir() {
-            run(Command::new("git").args(["clone", "-q", "--depth", "1", "https://chromium.googlesource.com/chromium/tools/depot_tools.git"]).arg(&depot), "cloning depot_tools", say)?;
+            let p = super::super::pins::get("depot_tools");
+            super::sdk::fetch_commit(&p.repo, &p.commit, &depot)?;
         }
         let path = std::env::join_paths(std::iter::once(depot.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;
         let tool = |p: &str| {

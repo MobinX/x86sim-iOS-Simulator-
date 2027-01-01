@@ -9,7 +9,7 @@ AI agents: answer these from what you actually did; AGENTS.md has the rules behi
 
 - **On Apple's simulator:** <!-- Does Apple's simulator behave this way? If yes, this change matches it (say how you
   know). If not, what is it for, and who does it help (something only Linux needs, a tool for agents, a stand-in)?
-  AGENTS.md section 6. -->
+  AGENTS.md section 7. -->
 
 ## Fit
 
@@ -40,4 +40,4 @@ before/after numbers or screenshots. "CI passes" is not enough. Say what you cou
 ## AI credit
 
 <!-- Only the trailer lines, one per model that wrote code or made decisions (the same ones the commits end with,
-AGENTS.md rule 5), e.g. `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. No prose. "none" if no AI was used. -->
+AGENTS.md section 6), e.g. `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. No prose. "none" if no AI was used. -->

@@ -1,5 +1,5 @@
 //! .NET for iOS on Linux (`x86sim dev setup dotnet`), in $XDG_DATA_HOME/omarchy-apple-dev/dotnet:
-//!   1. a .NET SDK of its own (dotnet-install.sh): its workload manifests are changed, so never a system SDK;
+//!   1. a .NET SDK of its own (checked against Microsoft's SHA-512): its workload manifests are changed, so never a system SDK;
 //!   2. Linux added to the hosts of the Mono toolchain manifests (`dotnet workload install ios` refuses Linux; the packs
 //!      are host-independent, and apps build with NativeAOT, whose compiler is published for Linux);
 //!   3. the iOS workload manifest matching the Darwin SDK's version, from NuGet, checked against NuGet's SHA-512;
@@ -9,6 +9,7 @@
 //!
 //! DOTNET_CHANNEL and IOS_MANIFEST_VERSION override the pinned channel and the matching workload.
 use super::super::{assets, data_dir, pins, sdk_bundle, stream, which};
+use crate::checksum::Sum;
 use crate::dev::sh;
 use super::Say;
 use anyhow::{bail, Context, Result};
@@ -28,6 +29,17 @@ fn curl(url: &str) -> Result<Vec<u8>> {
     let o = Command::new("curl").args(["-fsSL", url]).output()?;
     anyhow::ensure!(o.status.success(), "download failed: {url}");
     Ok(o.stdout)
+}
+
+/// A channel's newest SDK for HOST in Microsoft's release list: version, URL, checksum
+fn sdk(releases: &serde_json::Value, host: &str) -> Result<(String, String, Sum)> {
+    let version = releases["latest-sdk"].as_str().context("no latest-sdk in .NET's release list")?;
+    let all = |r: &'_ serde_json::Value| r["sdks"].as_array().cloned().unwrap_or_default();
+    let sdk = releases["releases"].as_array().into_iter().flatten().flat_map(all).find(|s| s["version"] == version).with_context(|| format!(".NET's release list has no SDK {version}"))?;
+    let name = format!("dotnet-sdk-{host}.tar.gz");
+    let file = sdk["files"].as_array().into_iter().flatten().find(|f| f["name"] == name.as_str()).with_context(|| format!(".NET SDK {version} has no {name}"))?;
+    let text = |k: &str| file[k].as_str().with_context(|| format!("{name}: no {k} in .NET's release list"));
+    Ok((version.into(), text("url")?.into(), Sum::sha512(text("hash")?)?))
 }
 
 /// Adds HOST to every "platforms" list that names a macOS host and not HOST
@@ -70,12 +82,22 @@ pub fn install(say: Say) -> Result<i32> {
     let dotnet = h.join("sdk/dotnet");
     let channel = std::env::var("DOTNET_CHANNEL").unwrap_or_else(|_| pins::get("dotnet").version.clone());
     if !dotnet.is_file() {
-        log(say, &format!(".NET SDK {channel} into {} (dotnet-install.sh)", h.join("sdk").display()));
+        let (version, url, sum) = sdk(&serde_json::from_slice(&curl(&pins::get("dotnet").url.replace("{version}", &channel))?)?, host)?;
+        log(say, &format!(".NET SDK {version} into {}", h.join("sdk").display()));
         std::fs::create_dir_all(h.join("download"))?;
-        std::fs::write(h.join("download/dotnet-install.sh"), curl(&pins::get("dotnet").url)?)?;
-        let mut c = Command::new("bash");
-        c.arg(h.join("download/dotnet-install.sh")).args(["--channel", &channel, "--install-dir"]).arg(h.join("sdk")).arg("--no-path");
-        anyhow::ensure!(stream(c, say)? == 0, "dotnet-install.sh failed");
+        let tgz = h.join("download/dotnet-sdk.tar.gz");
+        let mut c = Command::new("curl");
+        c.args(["-fsSL", "--retry", "3", "-o"]).arg(&tgz).arg(&url);
+        anyhow::ensure!(stream(c, say)? == 0, "download failed: {url}");
+        sum.check(&tgz).with_context(|| url.clone())?;
+        // unpacked beside it first: a half unpacked SDK would pass for an installed one
+        let new = h.join("sdk.new");
+        let _ = std::fs::remove_dir_all(&new);
+        std::fs::create_dir_all(&new)?;
+        sh(Command::new("tar").arg("-xzf").arg(&tgz).arg("-C").arg(&new))?;
+        let _ = std::fs::remove_dir_all(h.join("sdk"));
+        std::fs::rename(&new, h.join("sdk"))?;
+        std::fs::remove_file(&tgz)?;
     }
     let run = || {
         let mut c = Command::new(&dotnet);
@@ -195,6 +217,18 @@ pub fn xcode_app(x: &Path, bundle: &Path, ios: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The SDK comes with Microsoft's SHA-512, and none is an error
+    #[test]
+    fn sdk_has_its_checksum() {
+        let list = |hash: &str| serde_json::json!({"latest-sdk": "10.0.2", "releases": [{"sdks": [
+            {"version": "10.0.1", "files": []},
+            {"version": "10.0.2", "files": [{"name": "dotnet-sdk-linux-x64.tar.gz", "url": "https://h/x", "hash": hash}]}]}]});
+        let sum = "ab".repeat(64);
+        assert_eq!(sdk(&list(&sum), "linux-x64").unwrap(), ("10.0.2".into(), "https://h/x".into(), Sum::sha512(&sum).unwrap()));
+        assert!(sdk(&list(""), "linux-x64").is_err());
+        assert!(sdk(&list(&sum), "linux-arm64").is_err());
+    }
 
     #[test]
     fn manifests() {

@@ -19,6 +19,8 @@ pub struct Pin {
     pub arch_names: BTreeMap<String, BTreeMap<String, String>>,
     /// several repositories' tags (oss)
     pub tags: BTreeMap<String, String>,
+    /// the commits those tags are at
+    pub commits: BTreeMap<String, String>,
     /// files under url and their SHA-256 (the Developer Disk Image)
     pub files: BTreeMap<String, String>,
 }
@@ -73,5 +75,7 @@ mod tests {
             assert!(p.sha256.values().all(|s| s.len() == 64), "[{n}]");
         }
         assert_eq!(get("xtool").commit.len(), 40);
+        assert_eq!(get("swift").version, crate::dev::SWIFT_VERSION, "[swift]: the checksums are of another version");
+        assert!(get("oss").tags.keys().eq(get("oss").commits.keys()), "[oss] a commit for every tag");
     }
 }

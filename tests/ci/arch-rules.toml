@@ -83,7 +83,66 @@ allow = [
   "tests/dev/devrig.py",               # docstring: why it is not in /tmp
   "tests/xctest-parity/parity.py",     # a prefix test on paths
   # debt: small, short-lived, or a CI runner's
-  "build/release/deps-ubuntu.sh",      # llvm.sh on a CI runner / container
   "tests/apps/sdkcov/build.sh",        # generated sources (mktemp -d /tmp/...); should take $TMPDIR
   "tools/debug/memcat.py",             # X86SIM_A64_AOT_HUGE_DIR's default
 ]
+
+[[rule]]
+name = "download"
+# a file fetched from the network: checked before anything opens, unpacks or runs it, a mismatch stops and removes it (#1152)
+pattern = 'new\("(?:curl|wget)"\)|(?<![\w./"-])(?:curl|wget)\s+(?:-|"|\$|http)|\burlretrieve\(|\burlopen\('
+files = ["*.rs", "*.py", "*.mjs", "*.yml", "*Dockerfile", "shell"]
+exclude = ["tests/ax/*", "tests/share/*", "tests/web/*"]  # they talk to servers they start themselves
+fix = "check what is downloaded with checksum::Sum (Rust: dev::setup::download for a pin in tools/dev/pins.toml, runtimefetch::download_asset for Apple's assets; scripts: sha256sum -c against a pinned hash) before it is opened, unpacked or run; a mismatch or a missing checksum is an error that removes the file, never a warning (AGENTS.md: Check every download). Then allow the file in tests/ci/arch-rules.toml, saying what checks it"
+allow = [
+  # checked with checksum::Sum
+  "tools/launcher/core/src/runtimefetch.rs",       # Apple's measurement of the asset; the catalogue and gdmf's answer are TLS only
+  "tools/launcher/core/src/dev/setup/mod.rs",      # pins.toml
+  "tools/launcher/core/src/dev/setup/dotnet.rs",   # SHA-512 of Microsoft's release list, of NuGet's catalog
+  "tools/launcher/core/src/dev/setup/sdks.rs",     # the SHA-1 in Apple's update catalog
+  "tools/launcher/core/src/dev/build/kmp.rs",      # pins.toml; any other Kotlin version: Maven Central's SHA-1
+  "tools/launcher/core/src/dev/build/shells.rs",   # Godot's SHA512-SUMS
+  "tools/launcher/core/src/dev/device/lldb.rs",    # pins.toml
+  "tools/launcher/core/src/ocr.rs",                # SHA-256 in the source
+  "tools/launcher/core/src/swiftlldb.rs",          # SHA-256 in the source, pins.toml
+  "tools/launcher/core/src/retail/mod.rs",         # SHA-256 in FIRMWARES
+  "tools/launcher/core/src/retail/ipsw.rs",        # the same, and the zip's CRC-32
+  "tools/launcher/core/src/update.rs",             # the release's SHA256SUMS
+  # checked another way
+  "tools/launcher/core/src/account.rs",            # Xcode.xip: Apple's signature (verify_xip); the rest is sign-in, no files
+  # nothing of ours to check it against
+  "tools/launcher/core/src/devapp.rs",             # an app from a URL the user gives
+  "tools/launcher/core/src/dev/ship/asc.rs",       # App Store Connect's API: uploads and JSON
+  # not files: an answer read as JSON, or help that names curl
+  "tools/launcher/core/src/share/identity.rs",
+  "tools/launcher/core/src/share/mcphttp/files.rs",
+  "tests/xctest-parity/parity.py",                 # this machine's hub
+  # scripts: sha256sum against a pinned hash
+  "build/dsc-builder.sh",
+  "build/retail.sh",
+  "build/web.sh",                                  # Tailwind
+  "build/webinspector.sh",
+  "build/release/appimage.sh",
+  "build/release/deps-ubuntu.sh",                  # apt.llvm.org's key; the other one times a mirror and keeps nothing
+  "build/release/Dockerfile",
+  ".github/workflows/ci-action.yml",
+  "build/release/install.sh",                      # the release's SHA256SUMS
+  "ci/x86sim-ci.sh",                               # the same
+  "tests/corpus/unity/unity-prep.sh",              # the SHA-1 in Unity's registry
+  "tests/xctest-parity/store.py",                  # the SHA-256 in golden/<platform>/store.json
+]
+
+[[rule]]
+name = "download-into-shell"
+pattern = '\b(?:curl|wget)\b[^|#]*\|\s*(?:sudo\s+)?(?:env\s+\S+\s+)*(?:ba|da|z)?sh\b|\b(?:ba|da|z)?sh\s+<\(\s*(?:curl|wget)\b|\bsource\s+<\(\s*(?:curl|wget)\b'
+files = ["*.rs", "*.py", "*.yml", "*Dockerfile", "shell"]
+fix = "do not run what a server sends as it comes: download a pinned version to a file, check its SHA-256, then run that (AGENTS.md: Check every download)"
+allow = []
+
+[[rule]]
+name = "unpinned-action"
+# another project's GitHub Action by a tag or branch, which its owner (or whoever gets their account) can move
+pattern = '\buses:\s*(?!\./|actions/)[^@\s]+@(?![0-9a-f]{40}\b)'
+files = ["*.yml", "*.yaml"]
+fix = "name another project's action by its full commit, with the version in a comment: owner/action@<40 hex digits> # v1.2.3"
+allow = []
