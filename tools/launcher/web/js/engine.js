@@ -355,9 +355,6 @@ class Engine {
     this.dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: t, data }));
   }
   onRaw(w, hh, t, data, arrive) {
-    // frames that arrive long after they were made: this page can't keep up with them
-    this.late = Date.now() - t / 1000 > 250 ? this.late + 1 : 0;
-    if (this.late > 60) return this.rawOff();
     const f = new VideoFrame(data, { format: "BGRX", codedWidth: w, codedHeight: hh, timestamp: t });
     this.draw(f, w, hh, arrive);
     f.close();
@@ -489,7 +486,12 @@ class Engine {
       this.bytes += buf.byteLength;
       if (kind === 3 || kind === 4) return this.onAudio(kind, key, t, data);
       this.lat.push(Date.now() - t / 1000);
-      if (this.duo && (kind & 15) <= 2) return this.duo.packet(kind, key, fw, fh, t, data);
+      if ((kind & 15) === 6) {
+        // frames that arrive long after they were made: this page can't keep up with them
+        this.late = Date.now() - t / 1000 > 250 ? this.late + 1 : 0;
+        if (this.late > 60) return this.rawOff();
+      }
+      if (this.duo && [1, 2, 6].includes(kind & 15)) return this.duo.packet(kind, key, fw, fh, t, data);
       if (kind === 1) this.onH264(key, fw, fh, t, data, arrive);
       else if (kind === 2) this.onJpeg(data, arrive);
       else if (kind === 6) this.onRaw(fw, fh, t, data, arrive);

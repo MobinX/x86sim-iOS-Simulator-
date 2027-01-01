@@ -674,7 +674,7 @@ server's hello says whether it has the model (`model3d`), so the page neither fe
 the only one.
 
 The hub is `x86sim serve` (`core/src/share`): an HTTP and WebSocket server, one thread a connection, that streams
-each device's frame ring as H.264 (or JPEG; to a browser on the same machine the pixels themselves, where no GPU encodes) and its audio from simaudio's tap, takes input, and serves the page.
+each device's frame ring as H.264 (or JPEG; to a browser on the same machine the pixels themselves) and its audio from simaudio's tap, takes input, and serves the page.
 `server.rs` has the device routes and the access rules (tokens, the owner, this machine's browser), `device.rs` the
 device page's panels, `devicehub.rs` Expo's device hub's routes for the phones (tools made for Apple's simulators,
 such as T3 Code's Device panel: [protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md)), `hub/` what the page manages on the machine (devices, versions, pre-translation with its

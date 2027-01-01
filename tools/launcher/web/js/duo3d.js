@@ -3,7 +3,7 @@
 // Apple's own model (/devicemodel/duo: Xcode's, from the user's own Xcode.xip, never public; core devicemodel.rs),
 // skinned on the GPU with its materials. Without it the page shows the phone flat (app.js). The inner screen is one
 // panel across both fronts, the outer screen on the back of the left half, each the phone's live picture (the
-// socket's two streams: kind 1 / 2 the inner screen, 17 / 18 the outer one). The right half turns about the hinge by 180 - angle; the device orientation turns the whole
+// socket's two streams: kind 1 / 2 / 6 the inner screen, 17 / 18 / 22 the outer one). The right half turns about the hinge by 180 - angle; the device orientation turns the whole
 // phone. Touches on the drawn screens are traced back through the camera onto the screen under them (DuoMap) and go
 // to the phone as {s: "inner" | "outer", x, y} on that screen's picture. WebGL2, no library.
 //
@@ -414,10 +414,16 @@ void main() {
       createImageBitmap(new Blob([data], { type: "image/jpeg" })).then((bm) => { if (alive) upload(s, bm, bm.width, bm.height); bm.close(); })
         .catch(() => {}).finally(() => { s.jpegBusy = false; if (s.pendingJpeg) { const d = s.pendingJpeg; s.pendingJpeg = null; onJpeg(s, d); } });
     }
-    // a video packet of the socket: kind 1 / 2 the inner screen, 17 / 18 the outer one (H.264 / JPEG)
+    // (the pixels themselves, from a hub on this machine)
+    function onRaw(s, w, h, t, data) {
+      const f = new VideoFrame(data, { format: "BGRX", codedWidth: w, codedHeight: h, timestamp: t });
+      upload(s, f, w, h);
+      f.close();
+    }
+    // a video packet of the socket: kind 1 / 2 / 6 the inner screen, 17 / 18 / 22 the outer one (H.264 / JPEG / pixels)
     function packet(kind, key, w, h, t, data) {
       const s = kind & 16 ? scr.outer : scr.inner;
-      if ((kind & 15) === 1) onH264(s, key, w, h, t, data); else onJpeg(s, data);
+      if ((kind & 15) === 1) onH264(s, key, w, h, t, data); else if ((kind & 15) === 6) onRaw(s, w, h, t, data); else onJpeg(s, data);
     }
     function reset() {
       for (const s of Object.values(scr)) { s.needKey = true; s.decCodec = ""; if (s.dec && s.dec.state !== "closed") try { s.dec.close(); } catch {} s.dec = null; }

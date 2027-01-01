@@ -298,10 +298,15 @@ pub(super) fn stop_phone(inst: &Instance) -> Value {
     json!({"stopping": true})
 }
 
+/// The width a viewer has room for (`w`)
+fn asked_width(q: &HashMap<String, String>) -> u32 {
+    q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16
+}
+
 /// A stream's width (rounded to 16), quality and frame rate from a request's `w`, `q`, `fps`. Where a GPU encodes, it is
 /// the device's own size if the page would take that (`own`), and 60 frames a second unless it asks for a rate
 pub(super) fn stream_params(q: &HashMap<String, String>) -> (u32, u8, u32) {
-    let width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
+    let width = asked_width(q);
     let quality = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2);
     let fps = q.get("fps").and_then(|v| v.parse::<u32>().ok()).filter(|&f| f != 0);
     let own = q.get("own").and_then(|v| v.parse::<u32>().ok()).filter(|w| (160..=4096).contains(w));
@@ -1451,24 +1456,28 @@ fn device_limits(inst: &instance::Instance, owner: bool) -> Value {
 /// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out.
 /// `local`: the browser is on this machine
 fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>, local: bool) {
-    let (width, quality, mut fps) = stream_params(q);
-    // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2, the outer one as
-    // video::OUTER + 1 / 2, each at its own width (`w`, `w2`). Only with Apple's model (devicemodel.rs): without it
+    let (mut width, quality, mut fps) = stream_params(q);
+    // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2 / 6, the outer one as
+    // video::OUTER + 1 / 2 / 6, each at its own width (`w`, `w2`). Only with Apple's model (devicemodel.rs): without it
     // the page draws the phone flat, the screen shown (the hello's model3d tells it)
     let model3d = inst.inner.is_some() && crate::devicemodel::present();
     let both = q.get("duo").map(String::as_str) == Some("1") && model3d;
     let on = |k: &str| q.get(k).is_some_and(|v| v != "0");
     let codec = match q.get("codec").map(String::as_str) {
         Some("jpeg") => Codec::Jpeg,
-        // the CPU's H.264 takes up to two cores and 30 ms a frame: a browser here that can show pixels gets them instead
-        _ if on("raw") && local && !both && !video::gpu_encodes() => Codec::Raw,
+        // a browser on this machine that can show pixels gets them as they are: nothing is faster, a GPU's H.264 included
+        _ if on("raw") && local => Codec::Raw,
         _ => Codec::H264,
     };
-    if codec == Codec::Raw && !on("fps") {
-        fps = 60;
+    if codec == Codec::Raw {
+        // the room's width: the device's own (`own`) is for a GPU that encodes it, as pixels it is only more to move
+        width = asked_width(q);
+        if !on("fps") {
+            fps = 60;
+        }
     }
     let width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
-    let (tx, rx) = mpsc::sync_channel::<Out>(if both { 10 } else if codec == Codec::Raw { 2 } else { 6 });
+    let (tx, rx) = mpsc::sync_channel::<Out>(match (codec, both) { (Codec::Raw, false) => 2, (Codec::Raw, true) => 4, (_, true) => 10, _ => 6 });
     let Ok(w) = s.try_clone() else { return };
     let _ = w.set_write_timeout(Some(Duration::from_secs(10)));
     // sound has its own queue (100 ms of 10 ms packets) and writer: it goes out between video frames, never behind a
